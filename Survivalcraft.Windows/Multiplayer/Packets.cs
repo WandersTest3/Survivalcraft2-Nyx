@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Net.Sockets;
 using System.Text;
 
 namespace Nyx
@@ -13,7 +12,14 @@ namespace Nyx
         BlockChange = 4,
         PlayerJoin = 5,
         PlayerLeave = 6,
-        Reject = 7
+        Disconnect = 7,
+        WorldChunk = 8,
+        WorldEnd = 9,
+        PlayerInfo = 10,
+        TimeSync = 11,
+        Chat = 12,
+        Ping = 13,
+        JoinRequest = 100
     }
 
     public struct Packet
@@ -21,38 +27,47 @@ namespace Nyx
         public PacketType Type;
         public int Id;
         public string Text;
-        public int Seed;
-        public float X, Y, Z, Qx, Qy, Qz, Qw;
-        public int Cx, Cy, Cz, Value;
+        public string Text2;
+        public int Value;
+        public float X, Y, Z, Yaw, Pitch;
+        public byte Flags;
+        public int Cx, Cy, Cz;
+        public double Day;
+        public long Total;
+        public byte[] Data;
     }
 
     public static class PacketIO
     {
-        public const int ProtocolVersion = 1;
-        const int MaxPacketSize = 4096;
+        public const int ProtocolVersion = 2;
+        public const int MaxPacketSize = 1 << 20;
+        public const int ChunkSize = 32 * 1024;
 
-        public static void Write(NetworkStream stream, Packet p)
+        public static byte[] Encode(Packet p)
         {
-            byte[] body;
-            using (var ms = new MemoryStream())
-            using (var w = new BinaryWriter(ms, Encoding.UTF8))
+            using var ms = new MemoryStream();
+            using (var w = new BinaryWriter(ms, Encoding.UTF8, true))
             {
+                w.Write(0);
                 w.Write((byte)p.Type);
                 switch (p.Type)
                 {
                     case PacketType.Hello:
-                        w.Write(ProtocolVersion);
-                        w.Write(p.Seed);
+                        w.Write(p.Value);
                         w.Write(p.Text ?? string.Empty);
                         break;
                     case PacketType.Welcome:
                         w.Write(p.Id);
-                        w.Write(p.Seed);
+                        w.Write(p.Text ?? string.Empty);
+                        w.Write(p.Text2 ?? string.Empty);
+                        w.Write(p.Total);
+                        w.Write(p.Day);
                         break;
                     case PacketType.PlayerState:
                         w.Write(p.Id);
                         w.Write(p.X); w.Write(p.Y); w.Write(p.Z);
-                        w.Write(p.Qx); w.Write(p.Qy); w.Write(p.Qz); w.Write(p.Qw);
+                        w.Write(p.Yaw); w.Write(p.Pitch);
+                        w.Write(p.Flags);
                         break;
                     case PacketType.BlockChange:
                         w.Write(p.Cx); w.Write(p.Cy); w.Write(p.Cz); w.Write(p.Value);
@@ -64,69 +79,127 @@ namespace Nyx
                     case PacketType.PlayerLeave:
                         w.Write(p.Id);
                         break;
-                    case PacketType.Reject:
+                    case PacketType.Disconnect:
                         w.Write(p.Text ?? string.Empty);
                         break;
+                    case PacketType.WorldChunk:
+                        var data = p.Data ?? Array.Empty<byte>();
+                        w.Write(data.Length);
+                        w.Write(data);
+                        break;
+                    case PacketType.WorldEnd:
+                    case PacketType.Ping:
+                        break;
+                    case PacketType.PlayerInfo:
+                        w.Write(p.Id);
+                        w.Write(p.Text ?? string.Empty);
+                        w.Write(p.Text2 ?? string.Empty);
+                        w.Write(p.Value);
+                        break;
+                    case PacketType.TimeSync:
+                        w.Write(p.Day);
+                        break;
+                    case PacketType.Chat:
+                        w.Write(p.Id);
+                        w.Write(p.Text ?? string.Empty);
+                        break;
+                    default:
+                        throw new InvalidOperationException("Tipo de pacote não serializável: " + p.Type);
                 }
-                w.Flush();
-                body = ms.ToArray();
             }
-            var header = BitConverter.GetBytes((ushort)body.Length);
-            stream.Write(header, 0, 2);
-            stream.Write(body, 0, body.Length);
+            var bytes = ms.ToArray();
+            int length = bytes.Length - 4;
+            if (length > MaxPacketSize) throw new InvalidOperationException("Pacote grande demais.");
+            BitConverter.TryWriteBytes(new Span<byte>(bytes, 0, 4), length);
+            return bytes;
         }
 
-        public static bool TryRead(NetworkStream stream, out Packet p)
+        public static bool TryRead(Stream stream, out Packet p)
         {
             p = default;
-            var header = new byte[2];
-            if (!ReadExact(stream, header, 2)) return false;
-            int len = BitConverter.ToUInt16(header, 0);
+            var header = new byte[4];
+            if (!ReadExact(stream, header, 4)) return false;
+            int len = BitConverter.ToInt32(header, 0);
             if (len < 1 || len > MaxPacketSize) return false;
             var body = new byte[len];
             if (!ReadExact(stream, body, len)) return false;
-            using (var ms = new MemoryStream(body))
-            using (var r = new BinaryReader(ms, Encoding.UTF8))
+            try
             {
-                p.Type = (PacketType)r.ReadByte();
-                switch (p.Type)
-                {
-                    case PacketType.Hello:
-                        int version = r.ReadInt32();
-                        p.Seed = r.ReadInt32();
-                        p.Text = r.ReadString();
-                        p.Id = version;
-                        break;
-                    case PacketType.Welcome:
-                        p.Id = r.ReadInt32();
-                        p.Seed = r.ReadInt32();
-                        break;
-                    case PacketType.PlayerState:
-                        p.Id = r.ReadInt32();
-                        p.X = r.ReadSingle(); p.Y = r.ReadSingle(); p.Z = r.ReadSingle();
-                        p.Qx = r.ReadSingle(); p.Qy = r.ReadSingle(); p.Qz = r.ReadSingle(); p.Qw = r.ReadSingle();
-                        break;
-                    case PacketType.BlockChange:
-                        p.Cx = r.ReadInt32(); p.Cy = r.ReadInt32(); p.Cz = r.ReadInt32(); p.Value = r.ReadInt32();
-                        break;
-                    case PacketType.PlayerJoin:
-                        p.Id = r.ReadInt32();
-                        p.Text = r.ReadString();
-                        break;
-                    case PacketType.PlayerLeave:
-                        p.Id = r.ReadInt32();
-                        break;
-                    case PacketType.Reject:
-                        p.Text = r.ReadString();
-                        break;
-                    default:
-                        return false;
-                }
+                return Decode(body, out p);
+            }
+            catch (EndOfStreamException)
+            {
+                return false;
+            }
+        }
+
+        public static bool Decode(byte[] body, out Packet p)
+        {
+            p = default;
+            using var ms = new MemoryStream(body);
+            using var r = new BinaryReader(ms, Encoding.UTF8);
+            p.Type = (PacketType)r.ReadByte();
+            switch (p.Type)
+            {
+                case PacketType.Hello:
+                    p.Value = r.ReadInt32();
+                    p.Text = r.ReadString();
+                    break;
+                case PacketType.Welcome:
+                    p.Id = r.ReadInt32();
+                    p.Text = r.ReadString();
+                    p.Text2 = r.ReadString();
+                    p.Total = r.ReadInt64();
+                    p.Day = r.ReadDouble();
+                    break;
+                case PacketType.PlayerState:
+                    p.Id = r.ReadInt32();
+                    p.X = r.ReadSingle(); p.Y = r.ReadSingle(); p.Z = r.ReadSingle();
+                    p.Yaw = r.ReadSingle(); p.Pitch = r.ReadSingle();
+                    p.Flags = r.ReadByte();
+                    break;
+                case PacketType.BlockChange:
+                    p.Cx = r.ReadInt32(); p.Cy = r.ReadInt32(); p.Cz = r.ReadInt32(); p.Value = r.ReadInt32();
+                    break;
+                case PacketType.PlayerJoin:
+                    p.Id = r.ReadInt32();
+                    p.Text = r.ReadString();
+                    break;
+                case PacketType.PlayerLeave:
+                    p.Id = r.ReadInt32();
+                    break;
+                case PacketType.Disconnect:
+                    p.Text = r.ReadString();
+                    break;
+                case PacketType.WorldChunk:
+                    int n = r.ReadInt32();
+                    if (n < 0 || n > MaxPacketSize) return false;
+                    p.Data = r.ReadBytes(n);
+                    if (p.Data.Length != n) return false;
+                    break;
+                case PacketType.WorldEnd:
+                case PacketType.Ping:
+                    break;
+                case PacketType.PlayerInfo:
+                    p.Id = r.ReadInt32();
+                    p.Text = r.ReadString();
+                    p.Text2 = r.ReadString();
+                    p.Value = r.ReadInt32();
+                    break;
+                case PacketType.TimeSync:
+                    p.Day = r.ReadDouble();
+                    break;
+                case PacketType.Chat:
+                    p.Id = r.ReadInt32();
+                    p.Text = r.ReadString();
+                    break;
+                default:
+                    return false;
             }
             return true;
         }
 
-        static bool ReadExact(NetworkStream stream, byte[] buffer, int count)
+        static bool ReadExact(Stream stream, byte[] buffer, int count)
         {
             int offset = 0;
             while (offset < count)

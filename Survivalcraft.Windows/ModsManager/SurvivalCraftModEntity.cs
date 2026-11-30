@@ -74,7 +74,10 @@ namespace Game {
                     }
                     modLoader.Entity = this;
                     modLoader.__ModInitialize();
-                    Loader = modLoader;
+                    if (Loader == null
+                        || modLoader is SurvivalCraftModLoader) {
+                        Loader = modLoader;
+                    }
                     ModsManager.ModLoaders.Add(modLoader);
                 }
                 else if (type.IsSubclassOf(typeof(Block))

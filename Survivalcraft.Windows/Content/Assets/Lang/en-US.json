@@ -3992,5 +3992,34 @@
       "46": "A small bird which lives in temperate areas. Sometimes lays small, edible eggs. Not edible.",
       "47": "A tiny bird which lives in temperate areas. Sometimes lays very small but edible eggs. Not edible."
     }
+  },
+  "Nyx": {
+    "Multiplayer": "Multiplayer",
+    "JoinWorld": "Join a world",
+    "JoinPrompt": "Host address (e.g. 192.168.0.10:25565)",
+    "InvalidAddress": "Invalid address. Paste the address shown on the host's screen.",
+    "Connecting": "Connecting to {0}...",
+    "Downloading": "Downloading \"{0}\"",
+    "Preparing": "Preparing the world...",
+    "JoinFailed": "Could not join",
+    "JoinFailedReason": "{0}\n{1}",
+    "HostFailedTitle": "Could not open the world",
+    "HostFailed": "{0}",
+    "HostTitle": "Address: {0} | Connected: {1}",
+    "NoNetwork": "No Wi-Fi network found. Connect to a Wi-Fi network or turn on the phone hotspot.",
+    "CopyAddress": "Copy address",
+    "Copied": "Address copied: {0}",
+    "OtherAddresses": "Other addresses",
+    "SendMessage": "Send message",
+    "StopHost": "Close to network",
+    "HostStopped": "The world is no longer open to the network.",
+    "HostClosed": "The host closed the world.",
+    "ConnectedTo": "Connected to \"{0}\"",
+    "Disconnected": "Disconnected",
+    "ConnectionLost": "Connection to the host lost: {0}",
+    "PlayerJoined": "{0} joined the game",
+    "PlayerLeft": "{0} left the game",
+    "SnapshotFailed": "The host could not send the world: {0}",
+    "Host": "Host"
   }
 }

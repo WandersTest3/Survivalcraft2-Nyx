@@ -128,6 +128,11 @@ namespace Game {
                 //	else DialogsManager.ShowDialog(this,new MessageDialog(LanguageControl.Get(fName,7),LanguageControl.Get(fName,3),LanguageControl.Ok,null,null));
                 //}
             }
+            ButtonWidget multiplayerButton = Children.Find<ButtonWidget>("Multiplayer");
+            multiplayerButton.Text = Nyx.NyxNet.T("JoinWorld");
+            if (multiplayerButton.IsClicked) {
+                Nyx.NyxNet.ShowJoinDialog(this);
+            }
             if (Children.Find<ButtonWidget>("Play").IsClicked) {
                 ScreensManager.SwitchScreen("Play");
             }

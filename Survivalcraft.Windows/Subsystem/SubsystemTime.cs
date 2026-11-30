@@ -133,7 +133,7 @@ namespace Game {
                     break;
                 }
             }
-            if (flag) {
+            if (flag && Nyx.NyxNet.Session == null) {
                 GameTimeFactor = GameMenuDialogTimeFactor;
             }
             else if (GameTimeFactor == GameMenuDialogTimeFactor) {
