@@ -8,3 +8,6 @@ tests/obj/
 Survivalcraft.Windows/Content.zip
 *.apk
 *.APK
+
+*.keystore
+*.jks

@@ -23,18 +23,37 @@ jobs:
       - name: Install Android workload
         run: dotnet workload install android
 
+      - name: Multiplayer tests
+        run: dotnet run --project tests/NetTest.csproj -c Release
+
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > Survivalcraft.Android/Signing.keystore
+            echo "Usando a chave de assinatura dos secrets."
+          else
+            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 ausente: o APK será assinado com uma chave de depuração temporária."
+          fi
+
       - name: Create Content.zip
         run: |
           cd Survivalcraft.Windows/Content
           zip -qr ../Content.zip .
 
       - name: Build
+        env:
+          NYX_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NYX_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          NYX_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: dotnet build Survivalcraft.Android/Survivalcraft.Android.csproj -c Release -v minimal
 
       - name: Collect APK
         run: |
           mkdir -p out
           find Survivalcraft.Android -name "*-Signed.apk" -exec cp {} out/ \;
+          rm -f Survivalcraft.Android/Signing.keystore
           ls -la out
 
       - uses: actions/upload-artifact@v4

@@ -3992,5 +3992,34 @@
       "46": "Uma pequena ave que vive em áreas temperadas. Às vezes põe pequenos ovos comestíveis. Não é comestível.",
       "47": "Uma ave minúscula que vive em áreas temperadas. Às vezes põe ovos muito pequenos, mas comestíveis. Não é comestível."
     }
+  },
+  "Nyx": {
+    "Multiplayer": "Multijogador",
+    "JoinWorld": "Entrar em um mundo",
+    "JoinPrompt": "Endereço do host (ex.: 192.168.0.10:25565)",
+    "InvalidAddress": "Endereço inválido. Cole o endereço que aparece na tela do host.",
+    "Connecting": "Conectando a {0}...",
+    "Downloading": "Baixando \"{0}\"",
+    "Preparing": "Preparando o mundo...",
+    "JoinFailed": "Não foi possível entrar",
+    "JoinFailedReason": "{0}\n{1}",
+    "HostFailedTitle": "Não foi possível abrir o mundo",
+    "HostFailed": "{0}",
+    "HostTitle": "Endereço: {0} | Conectados: {1}",
+    "NoNetwork": "Nenhuma rede Wi-Fi encontrada. Conecte-se a uma rede Wi-Fi ou ative o roteador do celular.",
+    "CopyAddress": "Copiar endereço",
+    "Copied": "Endereço copiado: {0}",
+    "OtherAddresses": "Outros endereços",
+    "SendMessage": "Enviar mensagem",
+    "StopHost": "Fechar para a rede",
+    "HostStopped": "O mundo não está mais aberto na rede.",
+    "HostClosed": "O host fechou o mundo.",
+    "ConnectedTo": "Conectado a \"{0}\"",
+    "Disconnected": "Desconectado",
+    "ConnectionLost": "A conexão com o host caiu: {0}",
+    "PlayerJoined": "{0} entrou no jogo",
+    "PlayerLeft": "{0} saiu do jogo",
+    "SnapshotFailed": "O host não conseguiu enviar o mundo: {0}",
+    "Host": "Host"
   }
 }

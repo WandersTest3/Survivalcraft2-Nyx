@@ -10,7 +10,7 @@ Base: código-fonte do Survivalcraft API 1.8 (projeto SC-SPM, versão 1.8.2.0), 
 |---|---|
 | `Survivalcraft.Windows/Multiplayer/` | Multiplayer TCP (host/cliente), compilado dentro do assembly `Survivalcraft` |
 | `Survivalcraft.Windows/Content/Assets/Lang/pt-BR.json` | Tradução completa (2814 chaves, mesma estrutura do `en-US.json`) |
-| `tests/` | Teste de rede em loopback (sem o jogo) |
+| `tests/` | Testes de rede e da troca de personagem (sem o jogo) |
 | `tools/` | Extração das DLLs de um APK e verificação de compilação |
 | `.github/workflows/build-apk.yml` | Compila o APK no GitHub Actions |
 
@@ -20,43 +20,62 @@ O jogo lista os idiomas pelos arquivos de `Lang/`. O `pt-BR` entra na lista auto
 
 ## Multiplayer
 
-O `NyxLoader` é uma subclasse de `ModLoader` dentro do próprio assembly do jogo, e o `SurvivalCraftModEntity` a registra sozinho ao carregar. Não precisa instalar nenhum mod.
+Funciona como o "Abrir para LAN" do Minecraft. O código fica em `Survivalcraft.Windows/Multiplayer/` e é compilado dentro do jogo. O `NyxLoader` é registrado sozinho pelo `SurvivalCraftModEntity`, então não é preciso instalar mod.
 
-Modelo: um jogador é o **host** (servidor dentro do jogo) e os demais são **clientes**, via TCP. Configuração em `nyx_multiplayer.json`, criado na pasta de dados do usuário (`ModsManager.UserDataPath`) ao abrir um mundo:
+### Como jogar
 
-```json
-{
-  "Mode": "Off",
-  "Address": "127.0.0.1",
-  "Port": 25565,
-  "Name": ""
-}
-```
+1. **Host:** abra um mundo, toque em **Pausar → Multijogador**. O mundo é aberto na rede e aparece o endereço (ex.: `192.168.0.10:25565`). Toque em **Copiar endereço** e mande para os amigos.
+2. **Amigos:** no menu principal, toque em **Entrar em um mundo**, cole o endereço e toque em OK. O mundo do host é baixado e carregado.
+3. Na primeira vez, o amigo cria o personagem. Nas próximas, volta com o mesmo personagem, inventário e posição.
 
-- `Mode`: `Off`, `Host` ou `Client`.
-- Host: `Mode: "Host"` e abra o mundo; libere a porta no roteador para jogar pela internet.
-- Cliente: `Mode: "Client"`, `Address` = IP do host, e abra um mundo com a **mesma semente**.
+Todos precisam estar na mesma rede Wi-Fi (ou no roteador do celular do host). Para jogar pela internet, o host precisa liberar a porta no roteador.
 
-Sincroniza posição e rotação dos jogadores (caixa roxa com nome), alterações de blocos (nos dois sentidos, retransmitidas pelo host) e avisos de entrada e saída. A conexão é recusada se a semente ou a versão do protocolo forem diferentes.
+No menu **Multijogador** do jogo também há **Enviar mensagem** (chat) e **Fechar para a rede**.
+
+### O que sincroniza
+
+- O mundo inteiro na entrada: o host salva e envia o mundo atual, inclusive skin e pacote de texturas personalizados.
+- Jogadores: posição, direção, cabeça, agachar, voar e dormir, com o modelo humano, a skin e o nome em cima.
+- Blocos colocados e quebrados, nos dois sentidos, inclusive em áreas que ainda não estavam carregadas.
+- Hora do dia (o host manda).
+- Chat, avisos de entrada e saída, e aviso quando o host fecha o mundo.
+
+O host mantém carregado o terreno em volta de cada amigo, para que as alterações deles sejam salvas no mundo do host. O jogo do host não pausa no menu enquanto o mundo está aberto na rede.
 
 ### Limitações
 
-- Alterações de blocos anteriores à conexão não são enviadas.
-- Criaturas, itens no chão, hora do dia, clima e inventários não são sincronizados.
-- Sem chat, autenticação nem criptografia.
-- Jogadores remotos aparecem como caixas.
+- Criaturas, itens no chão, baús, fornalhas e outros blocos com inventário, clima e dano entre jogadores não são sincronizados. Cada aparelho simula suas próprias criaturas.
+- O personagem do amigo fica salvo no aparelho dele (pasta `NyxWorlds`), não no do host.
+- Skin personalizada do amigo aparece como a skin padrão para os outros.
+- Sem senha nem criptografia: use só em redes de confiança.
+
+### Configuração
+
+`nyx_multiplayer.json`, na pasta de documentos do jogo, guarda a porta (`Port`, padrão 25565; se estiver ocupada o host usa a próxima livre), o último endereço usado e o nome.
 
 ## Compilar
 
-Pelo GitHub Actions: rode o workflow **Build APK**; o APK sai como artefato. O workflow cria o `Content.zip` a partir de `Survivalcraft.Windows/Content` e compila `Survivalcraft.Android` (net10.0-android).
+Pelo GitHub Actions: rode o workflow **Build APK**; o APK sai como artefato. O workflow roda os testes de rede, cria o `Content.zip` a partir de `Survivalcraft.Windows/Content` e compila `Survivalcraft.Android` (net10.0-android).
 
 Localmente é necessário o SDK .NET 10 com o workload `android`, além de gerar `Survivalcraft.Windows/Content.zip`.
 
-## Verificação feita
+### Assinatura do APK
 
-- Todo o código de `Survivalcraft.Windows` (incluindo `Multiplayer/`) foi compilado com o Roslyn contra as DLLs de um APK do API 1.80: os únicos erros são os mesmos 12 que já existem sem o multiplayer (pacote NuGet.Versioning e um tipo do Engine que o APK antigo não tem).
-- A camada de rede passou no teste de loopback em `tests/`.
-- **Não testado:** build completo do APK, execução no Android e sincronização dentro do jogo.
+A chave de assinatura não fica mais no repositório. Para todos os APKs saírem com a mesma assinatura (e as atualizações instalarem por cima), cadastre em **Settings → Secrets and variables → Actions**:
+
+| Secret | Conteúdo |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | O arquivo `.keystore` em Base64 |
+| `ANDROID_KEY_ALIAS` | Alias da chave |
+| `ANDROID_KEYSTORE_PASSWORD` | Senha do keystore |
+| `ANDROID_KEY_PASSWORD` | Senha da chave |
+
+Sem esses secrets, o build usa uma chave de depuração temporária e o Android pede para desinstalar a versão anterior antes de instalar a nova.
+
+## Testes
+
+- `dotnet run --project tests/NetTest.csproj`: conexão, envio do mundo (SHA-256), ordem dos pacotes, retransmissão, recusa por versão, saída de jogadores, fechamento pelo host, leitura de endereços e a troca do personagem do host pelo do amigo no `Project.xml`.
+- Com a variável `NYX_DEBUG=<arquivo>`, o jogo grava um log de rede e um hash do terreno em volta do ponto de spawn a cada 5 s, para comparar host e cliente.
 
 ## Licença
 

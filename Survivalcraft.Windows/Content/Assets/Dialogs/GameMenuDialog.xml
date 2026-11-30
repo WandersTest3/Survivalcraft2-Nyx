@@ -17,6 +17,7 @@
             <BevelledButtonWidget Name="Resume" Style="{Styles/ButtonStyle_160x60}" Text="[GameMenuDialog:1]" HorizontalAlignment="Center" Margin="8, 0" />
             <BevelledButtonWidget Name="Quit" Style="{Styles/ButtonStyle_160x60}" Text="[GameMenuDialog:2]" HorizontalAlignment="Center" Margin="8, 0" />
             <BevelledButtonWidget Name="More" Style="{Styles/ButtonStyle_160x60}" Text="[GameMenuDialog:3]" HorizontalAlignment="Center" Margin="8, 0" />
+            <BevelledButtonWidget Name="Multiplayer" Style="{Styles/ButtonStyle_160x60}" FontScale="0.8" HorizontalAlignment="Center" Margin="8, 0" />
           </StackPanelWidget>
         </StackPanelWidget>
 

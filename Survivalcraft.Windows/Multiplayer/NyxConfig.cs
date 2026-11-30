@@ -1,37 +1,57 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using Engine;
 using Game;
 
 namespace Nyx
 {
     public class NyxConfig
     {
-        public string Mode { get; set; } = "Off";
-        public string Address { get; set; } = "127.0.0.1";
-        public int Port { get; set; } = 25565;
+        public int Port { get; set; } = NyxSession.DefaultPort;
+        public string LastAddress { get; set; } = "";
         public string Name { get; set; } = "";
 
-        public static string FilePath => Path.Combine(ModsManager.UserDataPath, "nyx_multiplayer.json");
+        static NyxConfig m_current;
 
-        public static NyxConfig LoadOrCreate()
+        public static string FilePath => Storage.CombinePaths(ModsManager.DocPath, "nyx_multiplayer.json");
+
+        public static NyxConfig Current => m_current ??= Load();
+
+        static NyxConfig Load()
         {
             try
             {
-                if (File.Exists(FilePath))
+                if (Storage.FileExists(FilePath))
                 {
-                    var cfg = JsonSerializer.Deserialize<NyxConfig>(File.ReadAllText(FilePath));
-                    if (cfg != null) return cfg;
+                    using var stream = Storage.OpenFile(FilePath, OpenFileMode.Read);
+                    using var reader = new StreamReader(stream);
+                    var cfg = JsonSerializer.Deserialize<NyxConfig>(reader.ReadToEnd());
+                    if (cfg != null)
+                    {
+                        if (cfg.Port <= 0 || cfg.Port > 65535) cfg.Port = NyxSession.DefaultPort;
+                        return cfg;
+                    }
                 }
-                var created = new NyxConfig();
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-                File.WriteAllText(FilePath, JsonSerializer.Serialize(created, new JsonSerializerOptions { WriteIndented = true }));
-                return created;
             }
             catch (Exception e)
             {
-                Engine.Log.Warning("Nyx: falha ao ler a configuração: " + e.Message);
-                return new NyxConfig();
+                Log.Warning("Nyx: falha ao ler a configuração: " + e.Message);
+            }
+            return new NyxConfig();
+        }
+
+        public void Save()
+        {
+            try
+            {
+                using var stream = Storage.OpenFile(FilePath, OpenFileMode.Create);
+                using var writer = new StreamWriter(stream);
+                writer.Write(JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            }
+            catch (Exception e)
+            {
+                Log.Warning("Nyx: falha ao salvar a configuração: " + e.Message);
             }
         }
     }

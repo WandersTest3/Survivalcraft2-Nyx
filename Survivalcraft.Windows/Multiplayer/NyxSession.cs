@@ -13,70 +13,146 @@ namespace Nyx
         public string Name;
         public TcpClient Tcp;
         public NetworkStream Stream;
-        public readonly object SendLock = new object();
         public volatile bool Alive = true;
+        public bool Accepted;
+        internal readonly BlockingCollection<byte[]> Outgoing = new BlockingCollection<byte[]>();
+        internal long QueuedBytes;
     }
 
     public class NyxSession : IDisposable
     {
+        public const int DefaultPort = 25565;
+        public const int MaxClients = 8;
+        const int ReadTimeoutMs = 30000;
+        const int PingIntervalMs = 5000;
+        const long MaxQueuedBytes = 256L * 1024 * 1024;
+
         public readonly bool IsHost;
-        public readonly int WorldSeed;
-        public readonly string LocalName;
+        public string LocalName;
         public int LocalId;
-        public string StatusMessage;
+        public int Port { get; private set; }
         public volatile bool Connected;
+        public volatile string DisconnectReason;
 
         public readonly ConcurrentQueue<(NyxPeer peer, Packet packet)> Inbox = new ConcurrentQueue<(NyxPeer, Packet)>();
-        public readonly ConcurrentQueue<string> Notices = new ConcurrentQueue<string>();
+        public readonly Queue<(NyxPeer peer, Packet packet)> Backlog = new Queue<(NyxPeer, Packet)>();
 
         readonly Dictionary<int, NyxPeer> m_peers = new Dictionary<int, NyxPeer>();
         readonly object m_peersLock = new object();
+        readonly HashSet<NyxPeer> m_pending = new HashSet<NyxPeer>();
         TcpListener m_listener;
         NyxPeer m_server;
-        Thread m_acceptThread;
         int m_nextId = 1;
         volatile bool m_disposed;
+        Thread m_pingThread;
 
-        public NyxSession(bool isHost, int worldSeed, string localName)
+        public NyxSession(bool isHost, string localName)
         {
             IsHost = isHost;
-            WorldSeed = worldSeed;
-            LocalName = localName;
+            LocalName = string.IsNullOrWhiteSpace(localName) ? "Jogador" : localName.Trim();
         }
 
-        public void StartHost(int port)
+        public int PeerCount
         {
-            m_listener = new TcpListener(IPAddress.Any, port);
-            m_listener.Start();
+            get { lock (m_peersLock) return m_peers.Count; }
+        }
+
+        public List<NyxPeer> Peers
+        {
+            get { lock (m_peersLock) return new List<NyxPeer>(m_peers.Values); }
+        }
+
+        public int StartHost(int port, int attempts = 10)
+        {
+            Exception last = null;
+            for (int i = 0; i < attempts; i++)
+            {
+                try
+                {
+                    var listener = new TcpListener(IPAddress.Any, port + i);
+                    listener.Start();
+                    m_listener = listener;
+                    Port = port + i;
+                    break;
+                }
+                catch (SocketException e)
+                {
+                    last = e;
+                }
+            }
+            if (m_listener == null) throw last ?? new InvalidOperationException("Nenhuma porta livre.");
             LocalId = 0;
             Connected = true;
-            m_acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "Nyx-Accept" };
-            m_acceptThread.Start();
-            Notices.Enqueue("Nyx: servidor ativo na porta " + port);
+            new Thread(AcceptLoop) { IsBackground = true, Name = "Nyx-Accept" }.Start();
+            StartPing();
+            return Port;
         }
 
         public void StartClient(string address, int port)
         {
-            var thread = new Thread(() => ConnectLoop(address, port)) { IsBackground = true, Name = "Nyx-Connect" };
-            thread.Start();
+            Port = port;
+            new Thread(() => ConnectLoop(address, port)) { IsBackground = true, Name = "Nyx-Connect" }.Start();
+        }
+
+        void StartPing()
+        {
+            m_pingThread = new Thread(() =>
+            {
+                var ping = PacketIO.Encode(new Packet { Type = PacketType.Ping });
+                while (!m_disposed)
+                {
+                    Thread.Sleep(PingIntervalMs);
+                    if (m_disposed) return;
+                    if (IsHost)
+                    {
+                        List<NyxPeer> targets;
+                        lock (m_peersLock)
+                        {
+                            targets = new List<NyxPeer>(m_peers.Values);
+                            targets.AddRange(m_pending);
+                        }
+                        foreach (var peer in targets) Enqueue(peer, ping);
+                    }
+                    else if (m_server != null)
+                    {
+                        Enqueue(m_server, ping);
+                    }
+                }
+            }) { IsBackground = true, Name = "Nyx-Ping" };
+            m_pingThread.Start();
         }
 
         void ConnectLoop(string address, int port)
         {
+            NyxPeer peer = null;
             try
             {
                 var tcp = new TcpClient { NoDelay = true };
-                tcp.Connect(address, port);
-                var peer = new NyxPeer { Id = 0, Name = "host", Tcp = tcp, Stream = tcp.GetStream() };
+                var task = tcp.ConnectAsync(address, port);
+                if (!task.Wait(8000))
+                {
+                    try { tcp.Close(); } catch { }
+                    throw new TimeoutException("o host não respondeu");
+                }
+                if (task.Exception != null) throw task.Exception.GetBaseException();
+                tcp.ReceiveTimeout = ReadTimeoutMs;
+                peer = new NyxPeer { Id = 0, Name = "host", Tcp = tcp, Stream = tcp.GetStream(), Accepted = true };
                 m_server = peer;
-                Send(peer, new Packet { Type = PacketType.Hello, Text = LocalName, Seed = WorldSeed });
+                StartWriter(peer);
+                Send(peer, new Packet { Type = PacketType.Hello, Value = PacketIO.ProtocolVersion, Text = LocalName });
+                StartPing();
                 ReadLoop(peer);
             }
             catch (Exception e)
             {
-                Notices.Enqueue("Nyx: falha ao conectar: " + e.Message);
+                if (DisconnectReason == null) DisconnectReason = e.GetBaseException().Message;
             }
+            if (peer != null) peer.Alive = false;
             Connected = false;
+            if (!m_disposed)
+            {
+                Inbox.Enqueue((null, new Packet { Type = PacketType.Disconnect, Id = -1, Text = DisconnectReason ?? "conexão encerrada" }));
+            }
         }
 
         void AcceptLoop()
@@ -101,39 +177,30 @@ namespace Nyx
         {
             try
             {
-                peer.Tcp.ReceiveTimeout = 5000;
+                StartWriter(peer);
+                peer.Tcp.ReceiveTimeout = 8000;
                 if (!PacketIO.TryRead(peer.Stream, out var hello) || hello.Type != PacketType.Hello)
                 {
-                    peer.Tcp.Close();
                     return;
                 }
-                peer.Tcp.ReceiveTimeout = 0;
-                if (hello.Id != PacketIO.ProtocolVersion)
+                peer.Tcp.ReceiveTimeout = ReadTimeoutMs;
+                if (hello.Value != PacketIO.ProtocolVersion)
                 {
-                    Send(peer, new Packet { Type = PacketType.Reject, Text = "Versão de protocolo incompatível." });
-                    peer.Tcp.Close();
-                    return;
-                }
-                if (hello.Seed != WorldSeed)
-                {
-                    Send(peer, new Packet { Type = PacketType.Reject, Text = "A semente do mundo é diferente da do host." });
-                    peer.Tcp.Close();
+                    SendAndClose(peer, "versão do multiplayer diferente (host " + PacketIO.ProtocolVersion + ", você " + hello.Value + "). Atualize o jogo.");
                     return;
                 }
                 lock (m_peersLock)
                 {
-                    peer.Id = m_nextId++;
-                    peer.Name = string.IsNullOrWhiteSpace(hello.Text) ? "Jogador" + peer.Id : hello.Text;
-                    Send(peer, new Packet { Type = PacketType.Welcome, Id = peer.Id, Seed = WorldSeed });
-                    Send(peer, new Packet { Type = PacketType.PlayerJoin, Id = 0, Text = LocalName });
-                    foreach (var other in m_peers.Values)
+                    if (m_peers.Count >= MaxClients)
                     {
-                        Send(peer, new Packet { Type = PacketType.PlayerJoin, Id = other.Id, Text = other.Name });
-                        Send(other, new Packet { Type = PacketType.PlayerJoin, Id = peer.Id, Text = peer.Name });
+                        SendAndClose(peer, "o mundo está cheio.");
+                        return;
                     }
-                    m_peers[peer.Id] = peer;
+                    peer.Id = m_nextId++;
+                    m_pending.Add(peer);
                 }
-                Inbox.Enqueue((peer, new Packet { Type = PacketType.PlayerJoin, Id = peer.Id, Text = peer.Name }));
+                peer.Name = string.IsNullOrWhiteSpace(hello.Text) ? "Jogador" + peer.Id : hello.Text.Trim();
+                Inbox.Enqueue((peer, new Packet { Type = PacketType.JoinRequest, Id = peer.Id, Text = peer.Name }));
                 ReadLoop(peer);
             }
             catch
@@ -145,12 +212,61 @@ namespace Nyx
             }
         }
 
+        void SendAndClose(NyxPeer peer, string reason)
+        {
+            Send(peer, new Packet { Type = PacketType.Disconnect, Text = reason });
+            peer.Outgoing.CompleteAdding();
+            Thread.Sleep(300);
+        }
+
+        public void AcceptPeer(NyxPeer peer, string worldId, string worldName, byte[] world, double day)
+        {
+            if (!peer.Alive) return;
+            List<NyxPeer> others;
+            lock (m_peersLock)
+            {
+                others = new List<NyxPeer>(m_peers.Values);
+                m_pending.Remove(peer);
+                m_peers[peer.Id] = peer;
+                peer.Accepted = true;
+            }
+            Send(peer, new Packet { Type = PacketType.Welcome, Id = peer.Id, Text = worldId, Text2 = worldName, Total = world.Length, Day = day });
+            for (int offset = 0; offset < world.Length; offset += PacketIO.ChunkSize)
+            {
+                int n = Math.Min(PacketIO.ChunkSize, world.Length - offset);
+                var data = new byte[n];
+                Buffer.BlockCopy(world, offset, data, 0, n);
+                Send(peer, new Packet { Type = PacketType.WorldChunk, Data = data });
+            }
+            Send(peer, new Packet { Type = PacketType.WorldEnd });
+            Send(peer, new Packet { Type = PacketType.PlayerJoin, Id = 0, Text = LocalName });
+            foreach (var other in others)
+            {
+                Send(peer, new Packet { Type = PacketType.PlayerJoin, Id = other.Id, Text = other.Name });
+                Send(other, new Packet { Type = PacketType.PlayerJoin, Id = peer.Id, Text = peer.Name });
+            }
+        }
+
+        public void RejectPeer(NyxPeer peer, string reason)
+        {
+            SendAndClose(peer, reason);
+            Kill(peer);
+        }
+
         void ReadLoop(NyxPeer peer)
         {
             try
             {
                 while (!m_disposed && peer.Alive && PacketIO.TryRead(peer.Stream, out var packet))
                 {
+                    if (packet.Type == PacketType.Ping) continue;
+                    if (!IsHost && packet.Type == PacketType.Disconnect)
+                    {
+                        DisconnectReason = packet.Text;
+                        break;
+                    }
+                    if (IsHost && (packet.Type == PacketType.Hello || packet.Type == PacketType.JoinRequest)) continue;
+                    if (IsHost && !peer.Accepted) continue;
                     Inbox.Enqueue((peer, packet));
                 }
             }
@@ -158,43 +274,72 @@ namespace Nyx
             {
             }
             peer.Alive = false;
-            if (!IsHost)
+        }
+
+        void StartWriter(NyxPeer peer)
+        {
+            new Thread(() =>
             {
-                Connected = false;
-                Notices.Enqueue("Nyx: desconectado do servidor.");
-            }
+                try
+                {
+                    foreach (var bytes in peer.Outgoing.GetConsumingEnumerable())
+                    {
+                        peer.Stream.Write(bytes, 0, bytes.Length);
+                        Interlocked.Add(ref peer.QueuedBytes, -bytes.Length);
+                    }
+                    peer.Stream.Flush();
+                }
+                catch
+                {
+                }
+                Kill(peer);
+            }) { IsBackground = true, Name = "Nyx-Writer" }.Start();
+        }
+
+        void Kill(NyxPeer peer)
+        {
+            peer.Alive = false;
+            try { peer.Outgoing.CompleteAdding(); } catch { }
+            try { peer.Tcp.Close(); } catch { }
         }
 
         void RemovePeer(NyxPeer peer)
         {
-            peer.Alive = false;
-            try { peer.Tcp.Close(); } catch { }
+            Kill(peer);
             bool wasRegistered;
             lock (m_peersLock)
             {
-                wasRegistered = peer.Id > 0 && m_peers.Remove(peer.Id);
+                m_pending.Remove(peer);
+                wasRegistered = peer.Id > 0 && m_peers.TryGetValue(peer.Id, out var current) && current == peer && m_peers.Remove(peer.Id);
             }
-            if (wasRegistered)
+            if (wasRegistered && !m_disposed)
             {
                 Inbox.Enqueue((peer, new Packet { Type = PacketType.PlayerLeave, Id = peer.Id }));
                 Broadcast(new Packet { Type = PacketType.PlayerLeave, Id = peer.Id }, peer.Id);
             }
         }
 
+        void Enqueue(NyxPeer peer, byte[] bytes)
+        {
+            if (peer == null || !peer.Alive) return;
+            if (Interlocked.Add(ref peer.QueuedBytes, bytes.Length) > MaxQueuedBytes)
+            {
+                Kill(peer);
+                return;
+            }
+            try
+            {
+                peer.Outgoing.Add(bytes);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
         public void Send(NyxPeer peer, Packet packet)
         {
             if (peer == null || !peer.Alive) return;
-            try
-            {
-                lock (peer.SendLock)
-                {
-                    PacketIO.Write(peer.Stream, packet);
-                }
-            }
-            catch
-            {
-                peer.Alive = false;
-            }
+            Enqueue(peer, PacketIO.Encode(packet));
         }
 
         public void SendToServer(Packet packet)
@@ -204,35 +349,57 @@ namespace Nyx
 
         public void Broadcast(Packet packet, int exceptId = -1)
         {
-            List<NyxPeer> targets;
-            lock (m_peersLock)
+            byte[] bytes = null;
+            foreach (var peer in Peers)
             {
-                targets = new List<NyxPeer>(m_peers.Values);
+                if (peer.Id == exceptId || !peer.Accepted) continue;
+                bytes ??= PacketIO.Encode(packet);
+                Enqueue(peer, bytes);
             }
-            foreach (var peer in targets)
-            {
-                if (peer.Id != exceptId) Send(peer, packet);
-            }
+        }
+
+        public void SendToAll(Packet packet)
+        {
+            if (IsHost) Broadcast(packet);
+            else SendToServer(packet);
+        }
+
+        public void Kick(int id, string reason)
+        {
+            NyxPeer peer;
+            lock (m_peersLock) m_peers.TryGetValue(id, out peer);
+            if (peer == null) return;
+            Send(peer, new Packet { Type = PacketType.Disconnect, Text = reason });
+            try { peer.Outgoing.CompleteAdding(); } catch { }
         }
 
         public void Dispose()
         {
+            Dispose(null);
+        }
+
+        public void Dispose(string reason)
+        {
+            if (m_disposed) return;
+            var targets = Peers;
+            if (IsHost && reason != null)
+            {
+                foreach (var peer in targets) Send(peer, new Packet { Type = PacketType.Disconnect, Text = reason });
+                foreach (var peer in targets)
+                {
+                    try { peer.Outgoing.CompleteAdding(); } catch { }
+                }
+                var deadline = DateTime.UtcNow.AddMilliseconds(500);
+                while (DateTime.UtcNow < deadline && targets.Exists(p => p.Alive && p.Outgoing.Count > 0)) Thread.Sleep(10);
+            }
             m_disposed = true;
             try { m_listener?.Stop(); } catch { }
             lock (m_peersLock)
             {
-                foreach (var peer in m_peers.Values)
-                {
-                    peer.Alive = false;
-                    try { peer.Tcp.Close(); } catch { }
-                }
+                foreach (var peer in m_peers.Values) Kill(peer);
                 m_peers.Clear();
             }
-            if (m_server != null)
-            {
-                m_server.Alive = false;
-                try { m_server.Tcp.Close(); } catch { }
-            }
+            if (m_server != null) Kill(m_server);
             Connected = false;
         }
     }

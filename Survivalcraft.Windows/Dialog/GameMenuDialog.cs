@@ -22,6 +22,7 @@ namespace Game {
             XElement node = ContentManager.Get<XElement>("Dialogs/GameMenuDialog");
             LoadContents(this, node);
             m_statsPanel = Children.Find<StackPanelWidget>("StatsPanel");
+            Children.Find<ButtonWidget>("Multiplayer").Text = Nyx.NyxNet.T("Multiplayer");
             m_componentPlayer = componentPlayer;
             m_adventureRestartExists = WorldsManager.SnapshotExists(GameManager.WorldInfo.DirectoryName, "AdventureRestart");
             if (!m_increaseDetailDialogShown
@@ -429,6 +430,9 @@ namespace Game {
                     delegate(object t) { ((Tuple<string, Action>)t).Item2(); }
                 );
                 DialogsManager.ShowDialog(ParentWidget, dialog);
+            }
+            if (Children.Find<ButtonWidget>("Multiplayer").IsClicked) {
+                Nyx.NyxNet.ShowGameMenu(ParentWidget, m_componentPlayer);
             }
             if (Input.Back
                 || Input.Cancel
