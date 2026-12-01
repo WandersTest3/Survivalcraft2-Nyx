@@ -4019,6 +4019,7 @@
     "NoServer": "Nenhum servidor configurado. Cole o código do host (nome@endereço:porta) ou configure a conta online no menu Multijogador.",
     "CopyOnlineAddress": "Copiar código online",
     "JoinPrompt": "Nome do host, código (nome@endereço:porta) ou endereço do Wi-Fi",
+    "CopyVpnAddress": "Copiar endereço do ZeroTier",
     "CopyAddress": "Copiar endereço do Wi-Fi",
     "Copied": "Endereço copiado: {0}",
     "OtherAddresses": "Outros endereços",

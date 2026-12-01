@@ -30,7 +30,18 @@ Funciona como o "Abrir para LAN" do Minecraft. O código fica em `Survivalcraft.
 
 O endereço do Wi-Fi só funciona na mesma rede.
 
-### Acesso pela internet (contas e servidor próprio)
+### Jogar pela internet com ZeroTier (sem servidor próprio)
+
+O ZeroTier cria uma rede virtual entre os celulares, como se todos estivessem no mesmo Wi-Fi. O jogo usa o modo Wi-Fi normalmente por cima dela. O plano gratuito permite 10 aparelhos e 1 rede.
+
+1. **Host:** instale o app ZeroTier One, crie uma conta em my.zerotier.com, crie uma rede (Create A Network) e copie o Network ID de 16 caracteres.
+2. **Todos (host e amigos):** instale o ZeroTier One, toque em **+**, cole o Network ID, entre na rede e aceite o pedido de VPN do Android.
+3. **Host:** em my.zerotier.com, na rede, marque **Auth?** para cada aparelho que aparecer na lista de membros.
+4. **Host:** abra o mundo em Pausar → Multijogador e toque em **Copiar endereço do ZeroTier** (algo como `10.147.17.5:25565`). Os amigos colam em **Entrar em um mundo**.
+
+Se o endereço não aparecer como "ZeroTier", use **Outros endereços** e escolha o que começa com o prefixo da rede ZeroTier.
+
+### Acesso pela internet (contas e servidor próprio, opcional)
 
 A pasta `server/` tem um servidor pequeno (Node.js) que guarda contas e liga host e amigos pela internet, sem IP, sem VPN e fora do mesmo Wi-Fi. Ele precisa estar ligado numa máquina com IP público; o passo a passo para a Oracle Cloud gratuita, só pelo celular, está em `server/README.md`.
 
@@ -38,7 +49,7 @@ A pasta `server/` tem um servidor pequeno (Node.js) que guarda contas e liga hos
 - **Amigos:** **Entrar em um mundo** e colar o código. A partir daí basta digitar o nome do host.
 - O cliente está em `RelayClient.cs`. O servidor só repassa bytes; o mundo roda no celular do host.
 - O tráfego não é criptografado. Quem souber o nome entra no mundo: o jogo não tem senha de entrada.
-- Para desligar: `"UseRelay": false` em `nyx_multiplayer.json`.
+- Para ligar: `"UseRelay": true` em `nyx_multiplayer.json`.
 
 ### O que sincroniza
 
@@ -59,7 +70,7 @@ O host mantém carregado o terreno em volta de cada amigo, para que as alteraç�
 
 ### Configuração
 
-`nyx_multiplayer.json`, na pasta de documentos do jogo, guarda a porta (`Port`, padrão 25565), o último endereço, o nome e a conta online: `UseRelay` (padrão `true`), `ServerAddress`, `AccountName` e `AccountPassword` (a senha fica em texto no arquivo).
+`nyx_multiplayer.json`, na pasta de documentos do jogo, guarda a porta (`Port`, padrão 25565), o último endereço, o nome e a conta online: `UseRelay` (padrão `false`; use `true` se tiver o servidor da pasta `server/`), `ServerAddress`, `AccountName` e `AccountPassword` (a senha fica em texto no arquivo).
 
 ## Compilar
 

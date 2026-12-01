@@ -11,7 +11,7 @@ namespace Nyx
         public int Port { get; set; } = NyxSession.DefaultPort;
         public string LastAddress { get; set; } = "";
         public string Name { get; set; } = "";
-        public bool UseRelay { get; set; } = true;
+        public bool UseRelay { get; set; } = false;
         public string ServerAddress { get; set; } = "";
         public string AccountName { get; set; } = "";
         public string AccountPassword { get; set; } = "";

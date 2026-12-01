@@ -4019,6 +4019,7 @@
     "NoServer": "No server set. Paste the host code (name@address:port) or set up an online account in the Multiplayer menu.",
     "CopyOnlineAddress": "Copy online code",
     "JoinPrompt": "Host name, code (name@address:port) or Wi-Fi address",
+    "CopyVpnAddress": "Copy ZeroTier address",
     "CopyAddress": "Copy Wi-Fi address",
     "Copied": "Address copied: {0}",
     "OtherAddresses": "Other addresses",

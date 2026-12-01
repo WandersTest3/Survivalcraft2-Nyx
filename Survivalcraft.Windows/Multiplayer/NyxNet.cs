@@ -257,6 +257,33 @@ namespace Nyx
             return result;
         }
 
+        public static string VpnAddress()
+        {
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up && ni.OperationalStatus != OperationalStatus.Unknown) continue;
+                    string name = ni.Name ?? "";
+                    string description = ni.Description ?? "";
+                    bool vpn = name.StartsWith("zt", StringComparison.OrdinalIgnoreCase)
+                        || name.StartsWith("tun", StringComparison.OrdinalIgnoreCase)
+                        || name.IndexOf("zerotier", StringComparison.OrdinalIgnoreCase) >= 0
+                        || description.IndexOf("zerotier", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!vpn) continue;
+                    foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        var ip = ua.Address;
+                        if (ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip)) return ip.ToString();
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
         static int Rank(string ip)
         {
             if (ip.StartsWith("192.168.", StringComparison.Ordinal)) return 0;
@@ -270,6 +297,8 @@ namespace Nyx
         {
             if (!IsHosting) return null;
             var ips = LocalAddresses();
+            string vpn = VpnAddress();
+            if (vpn != null) return vpn + ":" + Session.Port.ToString(CultureInfo.InvariantCulture);
             if (ips.Count == 0) return null;
             return ips[0] + ":" + Session.Port.ToString(CultureInfo.InvariantCulture);
         }
@@ -511,7 +540,7 @@ namespace Nyx
                 }
                 if (lan != null)
                 {
-                    items.Add(new Tuple<string, Action>(T("CopyAddress"), () =>
+                    items.Add(new Tuple<string, Action>(VpnAddress() != null ? T("CopyVpnAddress") : T("CopyAddress"), () =>
                     {
                         ClipboardManager.ClipboardString = lan;
                         player?.ComponentGui.DisplaySmallMessage(T("Copied", lan), Color.White, false, false);
