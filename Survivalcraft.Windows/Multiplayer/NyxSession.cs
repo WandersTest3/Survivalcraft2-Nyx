@@ -162,14 +162,31 @@ namespace Nyx
                 try
                 {
                     var tcp = m_listener.AcceptTcpClient();
-                    tcp.NoDelay = true;
-                    var peer = new NyxPeer { Tcp = tcp, Stream = tcp.GetStream(), Id = -1 };
-                    new Thread(() => HandshakeAndRead(peer)) { IsBackground = true, Name = "Nyx-Peer" }.Start();
+                    AcceptExternal(tcp);
                 }
                 catch
                 {
                     if (m_disposed) return;
                 }
+            }
+        }
+
+        public void AcceptExternal(TcpClient tcp)
+        {
+            if (m_disposed || !IsHost)
+            {
+                try { tcp.Close(); } catch { }
+                return;
+            }
+            try
+            {
+                tcp.NoDelay = true;
+                var peer = new NyxPeer { Tcp = tcp, Stream = tcp.GetStream(), Id = -1 };
+                new Thread(() => HandshakeAndRead(peer)) { IsBackground = true, Name = "Nyx-Peer" }.Start();
+            }
+            catch
+            {
+                try { tcp.Close(); } catch { }
             }
         }
 

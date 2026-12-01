@@ -11,6 +11,9 @@ namespace Nyx
         public int Port { get; set; } = NyxSession.DefaultPort;
         public string LastAddress { get; set; } = "";
         public string Name { get; set; } = "";
+        public bool UseRelay { get; set; } = true;
+        public string RelayHost { get; set; } = "bore.pub";
+        public string RelaySecret { get; set; } = "";
 
         static NyxConfig m_current;
 

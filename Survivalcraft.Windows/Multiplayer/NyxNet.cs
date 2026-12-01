@@ -21,6 +21,13 @@ namespace Nyx
         public static string ClientWorldDirectory { get; private set; }
         public static string HostWorldName { get; private set; }
 
+        static BoreTunnel m_tunnel;
+        static int m_tunnelGeneration;
+
+        public static string PublicAddress { get; private set; }
+        public static string TunnelError { get; private set; }
+        public static bool TunnelConnecting { get; private set; }
+
         public static bool IsHosting => Session != null && Session.IsHost;
         public static bool IsClient => Session != null && !Session.IsHost;
 
@@ -61,7 +68,78 @@ namespace Nyx
             session.StartHost(NyxConfig.Current.Port);
             Session = session;
             ClientWorldDirectory = null;
+            StartTunnel();
             return session.Port;
+        }
+
+        public static void StartTunnel()
+        {
+            var cfg = NyxConfig.Current;
+            var session = Session;
+            if (!cfg.UseRelay || session == null || !session.IsHost || TunnelConnecting) return;
+            string relay = string.IsNullOrWhiteSpace(cfg.RelayHost) ? "bore.pub" : cfg.RelayHost.Trim();
+            string secret = cfg.RelaySecret;
+            int generation = ++m_tunnelGeneration;
+            TunnelConnecting = true;
+            TunnelError = null;
+            new Thread(() =>
+            {
+                int wanted = 0;
+                string error = null;
+                for (int attempt = 0; attempt < 4 && generation == m_tunnelGeneration && Session == session; attempt++)
+                {
+                    BoreTunnel tunnel = null;
+                    try
+                    {
+                        tunnel = new BoreTunnel(relay, secret, tcp => session.AcceptExternal(tcp));
+                        int port = tunnel.Open(attempt < 2 ? wanted : 0);
+                        if (generation != m_tunnelGeneration || Session != session)
+                        {
+                            tunnel.Dispose();
+                            return;
+                        }
+                        wanted = port;
+                        m_tunnel = tunnel;
+                        PublicAddress = relay + ":" + port.ToString(CultureInfo.InvariantCulture);
+                        TunnelError = null;
+                        TunnelConnecting = false;
+                        Debug("tunnel " + PublicAddress);
+                        tunnel.Lost += reason =>
+                        {
+                            if (generation != m_tunnelGeneration) return;
+                            Debug("tunnel perdido: " + reason);
+                            PublicAddress = null;
+                            m_tunnel = null;
+                            TunnelConnecting = false;
+                            StartTunnel();
+                        };
+                        return;
+                    }
+                    catch (Exception e)
+                    {
+                        tunnel?.Dispose();
+                        error = e.GetBaseException().Message;
+                        Debug("tunnel falhou: " + error);
+                        Thread.Sleep(2000);
+                    }
+                }
+                if (generation == m_tunnelGeneration)
+                {
+                    TunnelError = error ?? "falha desconhecida";
+                    TunnelConnecting = false;
+                }
+            }) { IsBackground = true, Name = "Nyx-TunnelOpen" }.Start();
+        }
+
+        static void StopTunnel()
+        {
+            m_tunnelGeneration++;
+            var tunnel = m_tunnel;
+            m_tunnel = null;
+            PublicAddress = null;
+            TunnelError = null;
+            TunnelConnecting = false;
+            tunnel?.Dispose();
         }
 
         public static void Stop(string reason = null)
@@ -69,6 +147,7 @@ namespace Nyx
             var session = Session;
             Session = null;
             ClientWorldDirectory = null;
+            StopTunnel();
             session?.Dispose(reason);
         }
 
@@ -332,18 +411,44 @@ namespace Nyx
             string title;
             if (IsHosting)
             {
-                string address = HostAddress();
-                if (address == null)
+                string lan = HostAddress();
+                string online = PublicAddress;
+                string main = online ?? lan;
+                if (main == null)
                 {
-                    title = T("NoNetwork");
+                    title = TunnelConnecting ? T("TunnelConnecting") : T("NoNetwork");
                 }
                 else
                 {
-                    title = T("HostTitle", address, Session.PeerCount);
+                    title = T("HostTitle", main, Session.PeerCount);
+                }
+                if (online != null)
+                {
+                    items.Add(new Tuple<string, Action>(T("CopyOnlineAddress"), () =>
+                    {
+                        ClipboardManager.ClipboardString = online;
+                        player?.ComponentGui.DisplaySmallMessage(T("Copied", online), Color.White, false, false);
+                    }));
+                }
+                else if (NyxConfig.Current.UseRelay)
+                {
+                    items.Add(new Tuple<string, Action>(TunnelConnecting ? T("TunnelConnecting") : T("TunnelRetry"), () =>
+                    {
+                        if (TunnelConnecting) return;
+                        StartTunnel();
+                    }));
+                    if (!TunnelConnecting && TunnelError != null)
+                    {
+                        items.Add(new Tuple<string, Action>(T("TunnelErrorItem"), () =>
+                            DialogsManager.ShowDialog(parent, new MessageDialog(T("TunnelErrorItem"), TunnelError, LanguageControl.Ok, null, null))));
+                    }
+                }
+                if (lan != null)
+                {
                     items.Add(new Tuple<string, Action>(T("CopyAddress"), () =>
                     {
-                        ClipboardManager.ClipboardString = address;
-                        player?.ComponentGui.DisplaySmallMessage(T("Copied", address), Color.White, false, false);
+                        ClipboardManager.ClipboardString = lan;
+                        player?.ComponentGui.DisplaySmallMessage(T("Copied", lan), Color.White, false, false);
                     }));
                     var others = LocalAddresses();
                     if (others.Count > 1)

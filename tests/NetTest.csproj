@@ -4,5 +4,6 @@
     <Compile Include="../Survivalcraft.Windows/Multiplayer/Packets.cs" />
     <Compile Include="../Survivalcraft.Windows/Multiplayer/NyxSession.cs" />
     <Compile Include="../Survivalcraft.Windows/Multiplayer/NyxWorld.cs" />
+    <Compile Include="../Survivalcraft.Windows/Multiplayer/BoreTunnel.cs" />
   </ItemGroup>
 </Project>

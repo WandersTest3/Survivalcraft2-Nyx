@@ -159,5 +159,139 @@ Check((int)mergedPlayers[0].Attribute("Id") == 50 && (int)merged.Element("Entiti
 var names = NyxWorld.FindNamedValues(NyxWorld.FindPlayersSubsystem(merged), "Players").Descendants("Value").Select(v => (string)v.Attribute("Value")).ToList();
 Check(names.Contains("Ana") && !names.Contains("Dono"), "reentrada: dados do jogador são os do cliente");
 
+
+Check(NyxWorld.TryParseAddress("bore.pub:41234", 25565, out string relayHost, out int relayPort) && relayHost == "bore.pub" && relayPort == 41234, "endereço domínio:porta é aceito");
+
+async Task FakeBore(System.Net.Sockets.TcpListener control, string secret, CancellationToken ct)
+{
+    var pending = new System.Collections.Concurrent.ConcurrentDictionary<string, TcpClient>();
+    async Task<string> ReadFrame(NetworkStream st)
+    {
+        var bytes = new List<byte>(); var one = new byte[1];
+        while (true) { if (await st.ReadAsync(one, 0, 1, ct) <= 0) return null; if (one[0] == 0) break; bytes.Add(one[0]); }
+        return System.Text.Encoding.UTF8.GetString(bytes.ToArray());
+    }
+    async Task Write(NetworkStream st, string json) { var b = System.Text.Encoding.UTF8.GetBytes(json + "\0"); await st.WriteAsync(b, 0, b.Length, ct); }
+    async Task<bool> Auth(NetworkStream st)
+    {
+        if (secret == null) return true;
+        var guid = Guid.NewGuid();
+        await Write(st, "{\"Challenge\":\"" + guid + "\"}");
+        var reply = await ReadFrame(st);
+        if (reply == null || !reply.StartsWith("{\"Authenticate\":\"")) return false;
+        var tag = reply.Substring(17).TrimEnd('}', '"');
+        var key = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(secret));
+        var raw = Convert.FromHexString(guid.ToString().Replace("-", ""));
+        return Convert.ToHexString(new HMACSHA256(key).ComputeHash(raw)).ToLowerInvariant() == tag;
+    }
+    async Task Handle(TcpClient c)
+    {
+        var st = c.GetStream();
+        if (!await Auth(st)) { c.Close(); return; }
+        var msg = await ReadFrame(st);
+        if (msg == null) return;
+        if (msg.StartsWith("{\"Hello\":"))
+        {
+            var pub = new TcpListener(System.Net.IPAddress.Loopback, 0); pub.Start();
+            int pport = ((System.Net.IPEndPoint)pub.LocalEndpoint).Port;
+            await Write(st, "{\"Hello\":" + pport + "}");
+            _ = Task.Run(async () =>
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    var ext = await pub.AcceptTcpClientAsync(ct);
+                    var id = Guid.NewGuid().ToString();
+                    pending[id] = ext;
+                    await Write(st, "{\"Connection\":\"" + id + "\"}");
+                }
+            });
+            while (!ct.IsCancellationRequested) { await Task.Delay(300, ct); await Write(st, "\"Heartbeat\""); }
+        }
+        else if (msg.StartsWith("{\"Accept\":\""))
+        {
+            var id = msg.Substring(11).TrimEnd('}', '"');
+            if (!pending.TryRemove(id, out var ext)) return;
+            var a2 = ext.GetStream();
+            await Task.WhenAny(st.CopyToAsync(a2, ct), a2.CopyToAsync(st, ct));
+            ext.Close(); c.Close();
+        }
+    }
+    while (!ct.IsCancellationRequested)
+    {
+        var c = await control.AcceptTcpClientAsync(ct);
+        _ = Task.Run(() => Handle(c));
+    }
+}
+
+async Task<int> TunnelRoundTrip(string secretServer, string secretClient, int controlPort, string hostName)
+{
+    var th = new NyxSession(true, "TunHost");
+    th.StartHost(25640);
+    int result = -1;
+    var tun = new BoreTunnel("127.0.0.1", secretClient, tcp => th.AcceptExternal(tcp), controlPort);
+    try
+    {
+        int pub = tun.Open();
+        var cl = new NyxSession(false, "Remoto");
+        cl.StartClient("127.0.0.1", pub);
+        var req = Next(th, PacketType.JoinRequest, 8000);
+        if (req.packet.Type == PacketType.JoinRequest && req.packet.Text == "Remoto")
+        {
+            th.AcceptPeer(req.peer, "t", "Tunel", new byte[1000], 1.0);
+            var end = Next(cl, PacketType.WorldEnd, 8000);
+            result = end.packet.Type == PacketType.WorldEnd ? 1 : 0;
+        }
+        cl.Dispose();
+    }
+    catch (Exception e) { Console.WriteLine("  " + hostName + ": " + e.Message); result = -2; }
+    tun.Dispose(); th.Dispose();
+    return result;
+}
+
+foreach (var secret in new string[] { null, "segredo" })
+{
+    var control = new TcpListener(System.Net.IPAddress.Loopback, 0); control.Start();
+    int cport = ((System.Net.IPEndPoint)control.LocalEndpoint).Port;
+    var cts = new CancellationTokenSource();
+    _ = FakeBore(control, secret, cts.Token);
+    int r = await TunnelRoundTrip(secret, secret, cport, "falso");
+    Check(r == 1, "túnel (servidor simulado" + (secret != null ? ", com senha" : "") + "): amigo entra e recebe o mundo");
+    cts.Cancel(); control.Stop();
+}
+
+{
+    var control = new TcpListener(System.Net.IPAddress.Loopback, 0); control.Start();
+    int cport = ((System.Net.IPEndPoint)control.LocalEndpoint).Port;
+    var cts = new CancellationTokenSource();
+    _ = FakeBore(control, "certo", cts.Token);
+    bool failed = false;
+    try { new BoreTunnel("127.0.0.1", "errado", _ => { }, cport).Open(); } catch { failed = true; }
+    Check(failed, "túnel: senha errada é recusada");
+    failed = false;
+    try { new BoreTunnel("127.0.0.1", null, _ => { }, cport).Open(); } catch { failed = true; }
+    Check(failed, "túnel: servidor com senha e cliente sem senha falha");
+    cts.Cancel(); control.Stop();
+}
+
+string boreBin = Environment.GetEnvironmentVariable("BORE_BIN");
+if (!string.IsNullOrEmpty(boreBin) && File.Exists(boreBin))
+{
+    foreach (var secret in new string[] { null, "segredo" })
+    {
+        var psi = new ProcessStartInfo(boreBin) { RedirectStandardOutput = true, RedirectStandardError = true };
+        psi.ArgumentList.Add("server"); psi.ArgumentList.Add("--min-port"); psi.ArgumentList.Add("30000"); psi.ArgumentList.Add("--max-port"); psi.ArgumentList.Add("30100");
+        if (secret != null) { psi.ArgumentList.Add("--secret"); psi.ArgumentList.Add(secret); }
+        using var proc = Process.Start(psi);
+        Thread.Sleep(1000);
+        int r = await TunnelRoundTrip(secret, secret, BoreTunnel.ControlPort, "bore real");
+        Check(r == 1, "túnel (bore real" + (secret != null ? ", com senha" : "") + "): amigo entra e recebe o mundo");
+        proc.Kill(); proc.WaitForExit();
+    }
+}
+else
+{
+    Console.WriteLine("SKIP bore real (defina BORE_BIN)");
+}
+
 Console.WriteLine(fails == 0 ? "TODOS OS TESTES PASSARAM" : "FALHAS: " + fails);
 Environment.Exit(fails == 0 ? 0 : 1);
