@@ -160,137 +160,100 @@ var names = NyxWorld.FindNamedValues(NyxWorld.FindPlayersSubsystem(merged), "Pla
 Check(names.Contains("Ana") && !names.Contains("Dono"), "reentrada: dados do jogador são os do cliente");
 
 
-Check(NyxWorld.TryParseAddress("bore.pub:41234", 25565, out string relayHost, out int relayPort) && relayHost == "bore.pub" && relayPort == 41234, "endereço domínio:porta é aceito");
+Check(NyxWorld.TryParseAddress("10.1.2.3:25570", 25570, out string relayHost, out int relayPort) && relayHost == "10.1.2.3" && relayPort == 25570, "endereço do servidor é aceito");
+Check(RelayClient.IsValidName("Wanders_Test3") && !RelayClient.IsValidName("ab") && !RelayClient.IsValidName("com espaço") && !RelayClient.IsValidName("a.b.c"), "validação do nome de conta");
 
-async Task FakeBore(System.Net.Sockets.TcpListener control, string secret, CancellationToken ct)
+int FreePort() { var l = new TcpListener(System.Net.IPAddress.Loopback, 0); l.Start(); int p = ((System.Net.IPEndPoint)l.LocalEndpoint).Port; l.Stop(); return p; }
+
+var serverJs = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../server/relay.js"));
+if (!File.Exists(serverJs)) serverJs = Path.GetFullPath("server/relay.js");
+string nodeBin = Environment.GetEnvironmentVariable("NODE_BIN") ?? "node";
+string dataFile = Path.Combine(Path.GetTempPath(), "nyx-test-accounts-" + Guid.NewGuid().ToString("N") + ".json");
+int relayP = FreePort();
+Process StartRelay()
 {
-    var pending = new System.Collections.Concurrent.ConcurrentDictionary<string, TcpClient>();
-    async Task<string> ReadFrame(NetworkStream st)
+    var psi = new ProcessStartInfo(nodeBin) { RedirectStandardOutput = true, RedirectStandardError = true };
+    psi.ArgumentList.Add(serverJs);
+    psi.Environment["NYX_PORT"] = relayP.ToString();
+    psi.Environment["NYX_DATA"] = dataFile;
+    var pr = Process.Start(psi);
+    for (int i = 0; i < 100; i++)
     {
-        var bytes = new List<byte>(); var one = new byte[1];
-        while (true) { if (await st.ReadAsync(one, 0, 1, ct) <= 0) return null; if (one[0] == 0) break; bytes.Add(one[0]); }
-        return System.Text.Encoding.UTF8.GetString(bytes.ToArray());
+        try { using var t = new TcpClient(); t.Connect("127.0.0.1", relayP); break; } catch { Thread.Sleep(50); }
     }
-    async Task Write(NetworkStream st, string json) { var b = System.Text.Encoding.UTF8.GetBytes(json + "\0"); await st.WriteAsync(b, 0, b.Length, ct); }
-    async Task<bool> Auth(NetworkStream st)
-    {
-        if (secret == null) return true;
-        var guid = Guid.NewGuid();
-        await Write(st, "{\"Challenge\":\"" + guid + "\"}");
-        var reply = await ReadFrame(st);
-        if (reply == null || !reply.StartsWith("{\"Authenticate\":\"")) return false;
-        var tag = reply.Substring(17).TrimEnd('}', '"');
-        var key = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(secret));
-        var raw = Convert.FromHexString(guid.ToString().Replace("-", ""));
-        return Convert.ToHexString(new HMACSHA256(key).ComputeHash(raw)).ToLowerInvariant() == tag;
-    }
-    async Task Handle(TcpClient c)
-    {
-        var st = c.GetStream();
-        if (!await Auth(st)) { c.Close(); return; }
-        var msg = await ReadFrame(st);
-        if (msg == null) return;
-        if (msg.StartsWith("{\"Hello\":"))
-        {
-            var pub = new TcpListener(System.Net.IPAddress.Loopback, 0); pub.Start();
-            int pport = ((System.Net.IPEndPoint)pub.LocalEndpoint).Port;
-            await Write(st, "{\"Hello\":" + pport + "}");
-            _ = Task.Run(async () =>
-            {
-                while (!ct.IsCancellationRequested)
-                {
-                    var ext = await pub.AcceptTcpClientAsync(ct);
-                    var id = Guid.NewGuid().ToString();
-                    pending[id] = ext;
-                    await Write(st, "{\"Connection\":\"" + id + "\"}");
-                }
-            });
-            while (!ct.IsCancellationRequested) { await Task.Delay(300, ct); await Write(st, "\"Heartbeat\""); }
-        }
-        else if (msg.StartsWith("{\"Accept\":\""))
-        {
-            var id = msg.Substring(11).TrimEnd('}', '"');
-            if (!pending.TryRemove(id, out var ext)) return;
-            var a2 = ext.GetStream();
-            await Task.WhenAny(st.CopyToAsync(a2, ct), a2.CopyToAsync(st, ct));
-            ext.Close(); c.Close();
-        }
-    }
-    while (!ct.IsCancellationRequested)
-    {
-        var c = await control.AcceptTcpClientAsync(ct);
-        _ = Task.Run(() => Handle(c));
-    }
+    return pr;
 }
 
-async Task<int> TunnelRoundTrip(string secretServer, string secretClient, int controlPort, string hostName)
+Process relay = null;
+try { relay = StartRelay(); } catch (Exception e) { Console.WriteLine("SKIP relay (" + e.Message + ")"); }
+if (relay != null)
 {
-    var th = new NyxSession(true, "TunHost");
+    var th = new NyxSession(true, "Dono");
     th.StartHost(25640);
-    int result = -1;
-    var tun = new BoreTunnel("127.0.0.1", secretClient, tcp => th.AcceptExternal(tcp), controlPort);
-    try
+    var online = new RelayClient("127.0.0.1", relayP, "Wanders", "senha123", tcp => th.AcceptExternal(tcp));
+    online.Open();
+    Check(online.AccountName == "Wanders", "relay: conta criada e host online");
+
+    var thief = new RelayClient("127.0.0.1", relayP, "wanders", "outra", _ => { });
+    bool thiefFailed = false;
+    try { thief.Open(); } catch (InvalidOperationException e) { thiefFailed = e.Message.Contains("senha"); }
+    Check(thiefFailed, "relay: nome já tomado, senha errada é recusada");
+
+    bool unknown = false;
+    try { RelayClient.JoinByName("127.0.0.1", relayP, "NaoExiste"); } catch (InvalidOperationException e) { unknown = e.Message.Contains("não encontrado"); }
+    Check(unknown, "relay: entrar em nome inexistente falha com mensagem");
+
+    var sessions = new List<NyxSession>();
+    int okJoins = 0;
+    for (int i = 0; i < 5; i++)
     {
-        int pub = tun.Open();
-        var cl = new NyxSession(false, "Remoto");
-        cl.StartClient("127.0.0.1", pub);
+        var cl = new NyxSession(false, "Amigo" + i);
+        cl.StartClientByName("127.0.0.1", relayP, "WANDERS");
+        sessions.Add(cl);
         var req = Next(th, PacketType.JoinRequest, 8000);
-        if (req.packet.Type == PacketType.JoinRequest && req.packet.Text == "Remoto")
+        if (req.packet.Type != PacketType.JoinRequest || req.packet.Text != "Amigo" + i) continue;
+        var big = new byte[2_000_000];
+        new Random(i).NextBytes(big);
+        th.AcceptPeer(req.peer, "w" + i, "Mundo", big, 1.0);
+        var got = new List<byte>();
+        var sw = Stopwatch.StartNew();
+        bool end = false;
+        while (!end && sw.ElapsedMilliseconds < 20000)
         {
-            th.AcceptPeer(req.peer, "t", "Tunel", new byte[1000], 1.0);
-            var end = Next(cl, PacketType.WorldEnd, 8000);
-            result = end.packet.Type == PacketType.WorldEnd ? 1 : 0;
+            var l = Bag(cl);
+            foreach (var x in l.ToArray()) { if (x.packet.Type == PacketType.WorldChunk && x.packet.Data != null) got.AddRange(x.packet.Data); if (x.packet.Type == PacketType.WorldEnd) end = true; l.Remove(x); }
+            Thread.Sleep(5);
         }
-        cl.Dispose();
+        if (end && SHA256.HashData(got.ToArray()).SequenceEqual(SHA256.HashData(big))) okJoins++;
     }
-    catch (Exception e) { Console.WriteLine("  " + hostName + ": " + e.Message); result = -2; }
-    tun.Dispose(); th.Dispose();
-    return result;
-}
+    Check(okJoins == 5, "relay: 5 amigos entram pelo nome e recebem o mundo íntegro");
 
-foreach (var secret in new string[] { null, "segredo" })
-{
-    var control = new TcpListener(System.Net.IPAddress.Loopback, 0); control.Start();
-    int cport = ((System.Net.IPEndPoint)control.LocalEndpoint).Port;
-    var cts = new CancellationTokenSource();
-    _ = FakeBore(control, secret, cts.Token);
-    int r = await TunnelRoundTrip(secret, secret, cport, "falso");
-    Check(r == 1, "túnel (servidor simulado" + (secret != null ? ", com senha" : "") + "): amigo entra e recebe o mundo");
-    cts.Cancel(); control.Stop();
-}
+    th.Broadcast(new Packet { Type = PacketType.BlockChange, Cx = 5, Cy = 6, Cz = 7, Value = 3 });
+    bool allBlocks = sessions.All(cs => Next(cs, PacketType.BlockChange, 5000).packet.Type == PacketType.BlockChange);
+    Check(allBlocks, "relay: alteração de bloco chega a todos os 5 pelo relay");
 
-{
-    var control = new TcpListener(System.Net.IPAddress.Loopback, 0); control.Start();
-    int cport = ((System.Net.IPEndPoint)control.LocalEndpoint).Port;
-    var cts = new CancellationTokenSource();
-    _ = FakeBore(control, "certo", cts.Token);
-    bool failed = false;
-    try { new BoreTunnel("127.0.0.1", "errado", _ => { }, cport).Open(); } catch { failed = true; }
-    Check(failed, "túnel: senha errada é recusada");
-    failed = false;
-    try { new BoreTunnel("127.0.0.1", null, _ => { }, cport).Open(); } catch { failed = true; }
-    Check(failed, "túnel: servidor com senha e cliente sem senha falha");
-    cts.Cancel(); control.Stop();
-}
+    var sixth = new NyxSession(false, "Sexto");
+    sixth.StartClientByName("127.0.0.1", relayP, "Wanders");
+    var sixthReq = Next(th, PacketType.JoinRequest, 8000);
+    Check(sixthReq.packet.Type == PacketType.JoinRequest && sixthReq.packet.Text == "Sexto", "relay: sexto jogador também entra (limite do jogo é 8)");
+    foreach (var cs in sessions) cs.Dispose();
+    sixth.Dispose();
 
-string boreBin = Environment.GetEnvironmentVariable("BORE_BIN");
-if (!string.IsNullOrEmpty(boreBin) && File.Exists(boreBin))
-{
-    foreach (var secret in new string[] { null, "segredo" })
-    {
-        var psi = new ProcessStartInfo(boreBin) { RedirectStandardOutput = true, RedirectStandardError = true };
-        psi.ArgumentList.Add("server"); psi.ArgumentList.Add("--min-port"); psi.ArgumentList.Add("30000"); psi.ArgumentList.Add("--max-port"); psi.ArgumentList.Add("30100");
-        if (secret != null) { psi.ArgumentList.Add("--secret"); psi.ArgumentList.Add(secret); }
-        using var proc = Process.Start(psi);
-        Thread.Sleep(1000);
-        int r = await TunnelRoundTrip(secret, secret, BoreTunnel.ControlPort, "bore real");
-        Check(r == 1, "túnel (bore real" + (secret != null ? ", com senha" : "") + "): amigo entra e recebe o mundo");
-        proc.Kill(); proc.WaitForExit();
-    }
-}
-else
-{
-    Console.WriteLine("SKIP bore real (defina BORE_BIN)");
+    bool lost = false;
+    online.Lost += _ => lost = true;
+    relay.Kill(); relay.WaitForExit();
+    Check(Wait(() => lost, 15000), "relay: host percebe a queda do servidor");
+    relay = StartRelay();
+    var again = new RelayClient("127.0.0.1", relayP, "Wanders", "senha123", _ => { });
+    again.Open();
+    Check(again.AccountName == "Wanders", "relay: contas persistem após reiniciar o servidor");
+    var wrong = new RelayClient("127.0.0.1", relayP, "Wanders", "errada", _ => { });
+    bool wrongFailed = false;
+    try { wrong.Open(); } catch (InvalidOperationException) { wrongFailed = true; }
+    Check(wrongFailed, "relay: senha errada continua recusada após reiniciar");
+    again.Dispose(); online.Dispose(); th.Dispose();
+    relay.Kill(); relay.WaitForExit();
+    try { File.Delete(dataFile); } catch { }
 }
 
 Console.WriteLine(fails == 0 ? "TODOS OS TESTES PASSARAM" : "FALHAS: " + fails);

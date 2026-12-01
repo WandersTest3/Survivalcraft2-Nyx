@@ -88,10 +88,19 @@ namespace Nyx
             return Port;
         }
 
+        string m_relayJoinName;
+
         public void StartClient(string address, int port)
         {
             Port = port;
             new Thread(() => ConnectLoop(address, port)) { IsBackground = true, Name = "Nyx-Connect" }.Start();
+        }
+
+        public void StartClientByName(string relayHost, int relayPort, string hostName)
+        {
+            Port = relayPort;
+            m_relayJoinName = hostName;
+            new Thread(() => ConnectLoop(relayHost, relayPort)) { IsBackground = true, Name = "Nyx-Connect" }.Start();
         }
 
         void StartPing()
@@ -127,14 +136,22 @@ namespace Nyx
             NyxPeer peer = null;
             try
             {
-                var tcp = new TcpClient { NoDelay = true };
-                var task = tcp.ConnectAsync(address, port);
-                if (!task.Wait(8000))
+                TcpClient tcp;
+                if (m_relayJoinName != null)
                 {
-                    try { tcp.Close(); } catch { }
-                    throw new TimeoutException("o host não respondeu");
+                    tcp = RelayClient.JoinByName(address, port, m_relayJoinName);
                 }
-                if (task.Exception != null) throw task.Exception.GetBaseException();
+                else
+                {
+                    tcp = new TcpClient { NoDelay = true };
+                    var task = tcp.ConnectAsync(address, port);
+                    if (!task.Wait(8000))
+                    {
+                        try { tcp.Close(); } catch { }
+                        throw new TimeoutException("o host não respondeu");
+                    }
+                    if (task.Exception != null) throw task.Exception.GetBaseException();
+                }
                 tcp.ReceiveTimeout = ReadTimeoutMs;
                 peer = new NyxPeer { Id = 0, Name = "host", Tcp = tcp, Stream = tcp.GetStream(), Accepted = true };
                 m_server = peer;

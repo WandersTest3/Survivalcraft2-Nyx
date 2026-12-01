@@ -12,8 +12,9 @@ namespace Nyx
         public string LastAddress { get; set; } = "";
         public string Name { get; set; } = "";
         public bool UseRelay { get; set; } = true;
-        public string RelayHost { get; set; } = "bore.pub";
-        public string RelaySecret { get; set; } = "";
+        public string ServerAddress { get; set; } = "";
+        public string AccountName { get; set; } = "";
+        public string AccountPassword { get; set; } = "";
 
         static NyxConfig m_current;
 

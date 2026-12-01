@@ -24,21 +24,21 @@ Funciona como o "Abrir para LAN" do Minecraft. O código fica em `Survivalcraft.
 
 ### Como jogar
 
-1. **Host:** abra um mundo, toque em **Pausar → Multijogador**. O mundo é aberto na rede e o jogo também abre um acesso pela internet, que aparece como endereço curto (ex.: `bore.pub:41234`). Toque em **Copiar endereço da internet** e mande para os amigos. Para quem está no mesmo Wi-Fi há também **Copiar endereço do Wi-Fi** (ex.: `192.168.0.10:25565`).
+1. **Host:** abra um mundo, toque em **Pausar → Multijogador**. O mundo é aberto na rede e aparece o endereço do Wi-Fi (ex.: `192.168.0.10:25565`); toque em **Copiar endereço do Wi-Fi**. Para amigos fora do seu Wi-Fi use a conta online (seção abaixo).
 2. **Amigos:** no menu principal, toque em **Entrar em um mundo**, cole o endereço e toque em OK. O mundo do host é baixado e carregado.
 3. Na primeira vez, o amigo cria o personagem. Nas próximas, volta com o mesmo personagem, inventário e posição.
 
-O endereço da internet funciona de qualquer rede, inclusive dados móveis, sem liberar porta no roteador. O endereço do Wi-Fi só funciona na mesma rede.
+O endereço do Wi-Fi só funciona na mesma rede.
 
-### Acesso pela internet (túnel)
+### Acesso pela internet (contas e servidor próprio)
 
-O jogo usa o protocolo do [bore](https://github.com/ekzhang/bore), implementado em `BoreTunnel.cs`. O celular do host abre uma conexão de saída para o servidor de túnel, que reserva uma porta pública e repassa para o host as conexões dos amigos. O servidor padrão é o `bore.pub`, público e gratuito, que sorteia a porta (por isso o endereço muda a cada vez que o mundo é aberto; se a conexão cair, o jogo tenta reabrir a mesma porta). O servidor de túnel vê o tráfego, que não é criptografado.
+A pasta `server/` tem um servidor pequeno (Node.js) que guarda contas e liga host e amigos pela internet, sem IP, sem VPN e fora do mesmo Wi-Fi. Ele precisa estar ligado numa máquina com IP público; o passo a passo para a Oracle Cloud gratuita, só pelo celular, está em `server/README.md`.
 
-Para ter um endereço próprio, como `survivalcraft2.host:PORTA`, você precisa registrar o domínio e rodar o servidor oficial do bore (`bore server`, porta de controle 7835 e as portas públicas liberadas) em uma máquina com IP público, apontando o domínio para ela. Depois coloque o domínio em `RelayHost` no `nyx_multiplayer.json` (e a senha em `RelaySecret`, se usar `--secret`). Os amigos só colam o endereço. Para desligar o acesso pela internet, use `"UseRelay": false`.
-
-Atenção: quem souber o endereço entra no mundo, e o jogo não tem senha de entrada. Compartilhe o endereço só com quem confia.
-
-No menu **Multijogador** do jogo também há **Enviar mensagem** (chat) e **Fechar para a rede**.
+- **Host:** Pausar → Multijogador → **Configurar conta online** (endereço do servidor, nome do mundo e senha). O primeiro que usar um nome fica dono dele. Depois toque em **Copiar código online** (`nome@IP:25570`).
+- **Amigos:** **Entrar em um mundo** e colar o código. A partir daí basta digitar o nome do host.
+- O cliente está em `RelayClient.cs`. O servidor só repassa bytes; o mundo roda no celular do host.
+- O tráfego não é criptografado. Quem souber o nome entra no mundo: o jogo não tem senha de entrada.
+- Para desligar: `"UseRelay": false` em `nyx_multiplayer.json`.
 
 ### O que sincroniza
 
@@ -59,7 +59,7 @@ O host mantém carregado o terreno em volta de cada amigo, para que as alteraç�
 
 ### Configuração
 
-`nyx_multiplayer.json`, na pasta de documentos do jogo, guarda a porta (`Port`, padrão 25565; se estiver ocupada o host usa a próxima livre), o último endereço usado, o nome e o túnel: `UseRelay` (padrão `true`), `RelayHost` (padrão `bore.pub`) e `RelaySecret` (padrão vazio).
+`nyx_multiplayer.json`, na pasta de documentos do jogo, guarda a porta (`Port`, padrão 25565), o último endereço, o nome e a conta online: `UseRelay` (padrão `true`), `ServerAddress`, `AccountName` e `AccountPassword` (a senha fica em texto no arquivo).
 
 ## Compilar
 
@@ -82,7 +82,7 @@ Sem esses secrets, o build usa uma chave de depuração temporária e o Android 
 
 ## Testes
 
-- `dotnet run --project tests/NetTest.csproj`: túnel (servidor simulado, com e sem senha; com o `bore` real se a variável `BORE_BIN` apontar para o executável), conexão, envio do mundo (SHA-256), ordem dos pacotes, retransmissão, recusa por versão, saída de jogadores, fechamento pelo host, leitura de endereços e a troca do personagem do host pelo do amigo no `Project.xml`.
+- `dotnet run --project tests/NetTest.csproj`: servidor `server/relay.js` real em loopback (contas, nome tomado, senha errada, 5 amigos baixando o mundo, blocos, queda e reinício do servidor), conexão, envio do mundo (SHA-256), ordem dos pacotes, retransmissão, recusa por versão, saída de jogadores, fechamento pelo host, leitura de endereços e a troca do personagem do host pelo do amigo no `Project.xml`.
 - Com a variável `NYX_DEBUG=<arquivo>`, o jogo grava um log de rede e um hash do terreno em volta do ponto de spawn a cada 5 s, para comparar host e cliente.
 
 ## Licença

@@ -17,13 +17,14 @@ namespace Nyx
         long m_total;
         int m_preparingFrames;
 
-        public NyxJoinDialog(string host, int port) : base(NyxNet.T("Connecting", host + ":" + port.ToString(CultureInfo.InvariantCulture)), true)
+        public NyxJoinDialog(string host, int port, string joinName = null) : base(NyxNet.T("Connecting", joinName ?? (host + ":" + port.ToString(CultureInfo.InvariantCulture))), true)
         {
-            m_address = host + ":" + port.ToString(CultureInfo.InvariantCulture);
+            m_address = joinName ?? (host + ":" + port.ToString(CultureInfo.InvariantCulture));
             ShowProgressMessage = false;
             string name = string.IsNullOrWhiteSpace(NyxConfig.Current.Name) ? "Jogador" : NyxConfig.Current.Name;
             m_session = new NyxSession(false, name);
-            m_session.StartClient(host, port);
+            if (joinName == null) m_session.StartClient(host, port);
+            else m_session.StartClientByName(host, port, joinName);
         }
 
         public override void Update()
