@@ -6,6 +6,7 @@ using ZipArchiveMode = System.IO.Compression.ZipArchiveMode;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Threading;
 using System.Xml.Linq;
 using Engine;
 using Game;
@@ -21,6 +22,13 @@ namespace Nyx
         public static string ClientWorldDirectory { get; private set; }
         public static string HostWorldName { get; private set; }
 
+        static RelayClient m_tunnel;
+        static int m_tunnelGeneration;
+
+        public static string PublicAddress { get; private set; }
+        public static string TunnelError { get; private set; }
+        public static bool TunnelConnecting { get; private set; }
+
         public static bool IsHosting => Session != null && Session.IsHost;
         public static bool IsClient => Session != null && !Session.IsHost;
 
@@ -32,6 +40,7 @@ namespace Nyx
 
         public static void Debug(string text)
         {
+            NyxLog.Add(text);
             if (string.IsNullOrEmpty(m_debugPath)) return;
             try
             {
@@ -61,14 +70,149 @@ namespace Nyx
             session.StartHost(NyxConfig.Current.Port);
             Session = session;
             ClientWorldDirectory = null;
+            NyxLog.Add("host aberto na porta " + session.Port + " endereços=" + string.Join(",", LocalAddresses()) + " vpn=" + (VpnAddress() ?? "-"));
+            StartTunnel();
             return session.Port;
+        }
+
+        public static bool AccountConfigured
+        {
+            get
+            {
+                var cfg = NyxConfig.Current;
+                return RelayClient.IsValidName(cfg.AccountName) && !string.IsNullOrEmpty(cfg.AccountPassword) && ServerParsed(out _, out _);
+            }
+        }
+
+        static bool ServerParsed(out string host, out int port)
+        {
+            host = null;
+            port = 0;
+            return NyxWorld.TryParseAddress(NyxConfig.Current.ServerAddress, RelayClient.DefaultPort, out host, out port);
+        }
+
+        public static string ShareCode()
+        {
+            if (PublicAddress == null || !ServerParsed(out string host, out int port)) return null;
+            return PublicAddress + "@" + host + ":" + port.ToString(CultureInfo.InvariantCulture);
+        }
+
+        public static void StartTunnel()
+        {
+            var cfg = NyxConfig.Current;
+            var session = Session;
+            if (!cfg.UseRelay || session == null || !session.IsHost || TunnelConnecting || !AccountConfigured) return;
+            ServerParsed(out string relay, out int relayPort);
+            string name = cfg.AccountName;
+            string password = cfg.AccountPassword;
+            int generation = ++m_tunnelGeneration;
+            TunnelConnecting = true;
+            TunnelError = null;
+            new Thread(() =>
+            {
+                string error = null;
+                for (int attempt = 0; attempt < 4 && generation == m_tunnelGeneration && Session == session; attempt++)
+                {
+                    RelayClient tunnel = null;
+                    try
+                    {
+                        tunnel = new RelayClient(relay, relayPort, name, password, tcp => session.AcceptExternal(tcp));
+                        tunnel.Open();
+                        if (generation != m_tunnelGeneration || Session != session)
+                        {
+                            tunnel.Dispose();
+                            return;
+                        }
+                        m_tunnel = tunnel;
+                        PublicAddress = tunnel.AccountName;
+                        TunnelError = null;
+                        TunnelConnecting = false;
+                        Debug("relay online " + PublicAddress);
+                        tunnel.Lost += reason =>
+                        {
+                            if (generation != m_tunnelGeneration) return;
+                            Debug("relay perdido: " + reason);
+                            PublicAddress = null;
+                            m_tunnel = null;
+                            TunnelConnecting = false;
+                            Thread.Sleep(2000);
+                            StartTunnel();
+                        };
+                        return;
+                    }
+                    catch (Exception e)
+                    {
+                        tunnel?.Dispose();
+                        error = e.GetBaseException().Message;
+                        Debug("relay falhou: " + error);
+                        if (e is InvalidOperationException) break;
+                        Thread.Sleep(2000);
+                    }
+                }
+                if (generation == m_tunnelGeneration)
+                {
+                    TunnelError = error ?? "falha desconhecida";
+                    TunnelConnecting = false;
+                }
+            }) { IsBackground = true, Name = "Nyx-RelayOpen" }.Start();
+        }
+
+        public static void ShowAccountSetup(ContainerWidget parent, Action done)
+        {
+            var cfg = NyxConfig.Current;
+            DialogsManager.ShowDialog(parent, new TextBoxDialog(T("AskServer"), cfg.ServerAddress, 64, server =>
+            {
+                if (server == null) return;
+                if (!NyxWorld.TryParseAddress(server, RelayClient.DefaultPort, out _, out _))
+                {
+                    DialogsManager.ShowDialog(parent, new MessageDialog(T("JoinFailed"), T("InvalidAddress"), LanguageControl.Ok, null, null));
+                    return;
+                }
+                DialogsManager.ShowDialog(parent, new TextBoxDialog(T("AskName"), cfg.AccountName, 16, name =>
+                {
+                    if (name == null) return;
+                    name = name.Trim();
+                    if (!RelayClient.IsValidName(name))
+                    {
+                        DialogsManager.ShowDialog(parent, new MessageDialog(T("JoinFailed"), T("InvalidName"), LanguageControl.Ok, null, null));
+                        return;
+                    }
+                    DialogsManager.ShowDialog(parent, new TextBoxDialog(T("AskPassword"), "", 32, password =>
+                    {
+                        if (string.IsNullOrEmpty(password)) return;
+                        cfg.ServerAddress = server.Trim();
+                        cfg.AccountName = name;
+                        cfg.AccountPassword = password;
+                        cfg.Save();
+                        StopTunnel();
+                        done?.Invoke();
+                    }));
+                }));
+            }));
+        }
+
+        static void StopTunnel()
+        {
+            m_tunnelGeneration++;
+            var tunnel = m_tunnel;
+            m_tunnel = null;
+            PublicAddress = null;
+            TunnelError = null;
+            TunnelConnecting = false;
+            tunnel?.Dispose();
         }
 
         public static void Stop(string reason = null)
         {
             var session = Session;
+            if (session != null)
+            {
+                var frames = new System.Diagnostics.StackTrace(1, false).ToString().Split('\n');
+                NyxLog.Add("NyxNet.Stop motivo=" + (reason ?? "(nenhum)") + " chamado de: " + string.Join(" <- ", frames.Take(4).Select(f => f.Trim())));
+            }
             Session = null;
             ClientWorldDirectory = null;
+            StopTunnel();
             session?.Dispose(reason);
         }
 
@@ -78,6 +222,7 @@ namespace Nyx
             Session = session;
             ClientWorldDirectory = worldDirectory;
             HostWorldName = worldName;
+            NyxLog.Add("cliente anexado ao mundo " + worldDirectory + " (" + worldName + ")");
         }
 
         public static List<string> LocalAddresses()
@@ -120,6 +265,33 @@ namespace Nyx
             return result;
         }
 
+        public static string VpnAddress()
+        {
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up && ni.OperationalStatus != OperationalStatus.Unknown) continue;
+                    string name = ni.Name ?? "";
+                    string description = ni.Description ?? "";
+                    bool vpn = name.StartsWith("zt", StringComparison.OrdinalIgnoreCase)
+                        || name.StartsWith("tun", StringComparison.OrdinalIgnoreCase)
+                        || name.IndexOf("zerotier", StringComparison.OrdinalIgnoreCase) >= 0
+                        || description.IndexOf("zerotier", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!vpn) continue;
+                    foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        var ip = ua.Address;
+                        if (ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip)) return ip.ToString();
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
         static int Rank(string ip)
         {
             if (ip.StartsWith("192.168.", StringComparison.Ordinal)) return 0;
@@ -133,6 +305,8 @@ namespace Nyx
         {
             if (!IsHosting) return null;
             var ips = LocalAddresses();
+            string vpn = VpnAddress();
+            if (vpn != null) return vpn + ":" + Session.Port.ToString(CultureInfo.InvariantCulture);
             if (ips.Count == 0) return null;
             return ips[0] + ":" + Session.Port.ToString(CultureInfo.InvariantCulture);
         }
@@ -332,18 +506,52 @@ namespace Nyx
             string title;
             if (IsHosting)
             {
-                string address = HostAddress();
-                if (address == null)
+                string lan = HostAddress();
+                string online = PublicAddress;
+                string code = ShareCode();
+                if (online != null && code != null)
                 {
-                    title = T("NoNetwork");
+                    title = T("HostTitleOnline", online, Session.PeerCount);
+                    items.Add(new Tuple<string, Action>(T("CopyOnlineAddress"), () =>
+                    {
+                        ClipboardManager.ClipboardString = code;
+                        player?.ComponentGui.DisplaySmallMessage(T("Copied", code), Color.White, false, false);
+                    }));
+                }
+                else if (lan != null)
+                {
+                    title = T("HostTitle", lan, Session.PeerCount);
                 }
                 else
                 {
-                    title = T("HostTitle", address, Session.PeerCount);
-                    items.Add(new Tuple<string, Action>(T("CopyAddress"), () =>
+                    title = TunnelConnecting ? T("TunnelConnecting") : T("NoNetwork");
+                }
+                if (online == null && NyxConfig.Current.UseRelay)
+                {
+                    if (!AccountConfigured)
                     {
-                        ClipboardManager.ClipboardString = address;
-                        player?.ComponentGui.DisplaySmallMessage(T("Copied", address), Color.White, false, false);
+                        items.Add(new Tuple<string, Action>(T("SetupAccount"), () => ShowAccountSetup(parent, StartTunnel)));
+                    }
+                    else
+                    {
+                        items.Add(new Tuple<string, Action>(TunnelConnecting ? T("TunnelConnecting") : T("TunnelRetry"), () =>
+                        {
+                            if (!TunnelConnecting) StartTunnel();
+                        }));
+                        if (!TunnelConnecting && TunnelError != null)
+                        {
+                            items.Add(new Tuple<string, Action>(T("TunnelErrorItem"), () =>
+                                DialogsManager.ShowDialog(parent, new MessageDialog(T("TunnelErrorItem"), TunnelError, LanguageControl.Ok, null, null))));
+                        }
+                        items.Add(new Tuple<string, Action>(T("ChangeAccount"), () => ShowAccountSetup(parent, StartTunnel)));
+                    }
+                }
+                if (lan != null)
+                {
+                    items.Add(new Tuple<string, Action>(VpnAddress() != null ? T("CopyVpnAddress") : T("CopyAddress"), () =>
+                    {
+                        ClipboardManager.ClipboardString = lan;
+                        player?.ComponentGui.DisplaySmallMessage(T("Copied", lan), Color.White, false, false);
                     }));
                     var others = LocalAddresses();
                     if (others.Count > 1)
@@ -367,6 +575,11 @@ namespace Nyx
                 title = T("ConnectedTo", HostWorldName ?? "");
                 items.Add(new Tuple<string, Action>(T("SendMessage"), () => ShowChat(parent)));
             }
+            items.Add(new Tuple<string, Action>(T("CopyLog"), () =>
+            {
+                bool ok = NyxLog.CopyToClipboard();
+                player?.ComponentGui.DisplaySmallMessage(ok ? T("LogCopied") : T("LogFailed"), Color.White, false, false);
+            }));
             DialogsManager.ShowDialog(parent, new ListSelectionDialog(title, items, 60f, o => ((Tuple<string, Action>)o).Item1, o => ((Tuple<string, Action>)o).Item2()));
         }
 
@@ -393,12 +606,43 @@ namespace Nyx
             DialogsManager.ShowDialog(parent, new TextBoxDialog(T("JoinPrompt"), suggestion, 64, text =>
             {
                 if (text == null) return;
+                text = text.Trim();
+                string joinName = null;
+                int at = text.IndexOf('@');
+                if (at > 0)
+                {
+                    string serverText = text.Substring(at + 1);
+                    if (!RelayClient.IsValidName(text.Substring(0, at)) || !NyxWorld.TryParseAddress(serverText, RelayClient.DefaultPort, out _, out _))
+                    {
+                        DialogsManager.ShowDialog(parent, new MessageDialog(T("JoinFailed"), T("InvalidAddress"), LanguageControl.Ok, null, null));
+                        return;
+                    }
+                    joinName = text.Substring(0, at);
+                    NyxConfig.Current.ServerAddress = serverText;
+                }
+                else if (RelayClient.IsValidName(text))
+                {
+                    joinName = text;
+                }
+                if (joinName != null)
+                {
+                    if (!ServerParsed(out string relayHost, out int relayPort))
+                    {
+                        DialogsManager.ShowDialog(parent, new MessageDialog(T("JoinFailed"), T("NoServer"), LanguageControl.Ok, null, null));
+                        return;
+                    }
+                    NyxConfig.Current.LastAddress = text;
+                    NyxConfig.Current.Save();
+                    Stop();
+                    DialogsManager.ShowDialog(parent, new NyxJoinDialog(relayHost, relayPort, joinName));
+                    return;
+                }
                 if (!NyxWorld.TryParseAddress(text, NyxSession.DefaultPort, out string host, out int port))
                 {
                     DialogsManager.ShowDialog(parent, new MessageDialog(T("JoinFailed"), T("InvalidAddress"), LanguageControl.Ok, null, null));
                     return;
                 }
-                NyxConfig.Current.LastAddress = text.Trim();
+                NyxConfig.Current.LastAddress = text;
                 NyxConfig.Current.Save();
                 Stop();
                 DialogsManager.ShowDialog(parent, new NyxJoinDialog(host, port));

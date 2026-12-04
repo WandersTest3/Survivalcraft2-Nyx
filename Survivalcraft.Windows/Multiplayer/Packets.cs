@@ -114,21 +114,41 @@ namespace Nyx
             return bytes;
         }
 
+        [ThreadStatic] public static string LastEnd;
+        [ThreadStatic] public static int LastLength;
+
         public static bool TryRead(Stream stream, out Packet p)
         {
             p = default;
+            LastEnd = null;
             var header = new byte[4];
-            if (!ReadExact(stream, header, 4)) return false;
+            if (!ReadExact(stream, header, 4))
+            {
+                LastEnd = "o outro lado fechou a conexão";
+                return false;
+            }
             int len = BitConverter.ToInt32(header, 0);
-            if (len < 1 || len > MaxPacketSize) return false;
+            LastLength = len + 4;
+            if (len < 1 || len > MaxPacketSize)
+            {
+                LastEnd = "tamanho de pacote inválido (" + len + ")";
+                return false;
+            }
             var body = new byte[len];
-            if (!ReadExact(stream, body, len)) return false;
+            if (!ReadExact(stream, body, len))
+            {
+                LastEnd = "conexão fechada no meio de um pacote";
+                return false;
+            }
             try
             {
-                return Decode(body, out p);
+                if (Decode(body, out p)) return true;
+                LastEnd = "pacote inválido (tipo " + body[0] + ", " + len + " bytes)";
+                return false;
             }
             catch (EndOfStreamException)
             {
+                LastEnd = "pacote truncado (tipo " + body[0] + ")";
                 return false;
             }
         }

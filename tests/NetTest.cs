@@ -159,5 +159,102 @@ Check((int)mergedPlayers[0].Attribute("Id") == 50 && (int)merged.Element("Entiti
 var names = NyxWorld.FindNamedValues(NyxWorld.FindPlayersSubsystem(merged), "Players").Descendants("Value").Select(v => (string)v.Attribute("Value")).ToList();
 Check(names.Contains("Ana") && !names.Contains("Dono"), "reentrada: dados do jogador são os do cliente");
 
+
+Check(NyxWorld.TryParseAddress("10.1.2.3:25570", 25570, out string relayHost, out int relayPort) && relayHost == "10.1.2.3" && relayPort == 25570, "endereço do servidor é aceito");
+Check(RelayClient.IsValidName("Wanders_Test3") && !RelayClient.IsValidName("ab") && !RelayClient.IsValidName("com espaço") && !RelayClient.IsValidName("a.b.c"), "validação do nome de conta");
+
+int FreePort() { var l = new TcpListener(System.Net.IPAddress.Loopback, 0); l.Start(); int p = ((System.Net.IPEndPoint)l.LocalEndpoint).Port; l.Stop(); return p; }
+
+var serverJs = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../server/relay.js"));
+if (!File.Exists(serverJs)) serverJs = Path.GetFullPath("server/relay.js");
+string nodeBin = Environment.GetEnvironmentVariable("NODE_BIN") ?? "node";
+string dataFile = Path.Combine(Path.GetTempPath(), "nyx-test-accounts-" + Guid.NewGuid().ToString("N") + ".json");
+int relayP = FreePort();
+Process StartRelay()
+{
+    var psi = new ProcessStartInfo(nodeBin) { RedirectStandardOutput = true, RedirectStandardError = true };
+    psi.ArgumentList.Add(serverJs);
+    psi.Environment["NYX_PORT"] = relayP.ToString();
+    psi.Environment["NYX_DATA"] = dataFile;
+    var pr = Process.Start(psi);
+    for (int i = 0; i < 100; i++)
+    {
+        try { using var t = new TcpClient(); t.Connect("127.0.0.1", relayP); break; } catch { Thread.Sleep(50); }
+    }
+    return pr;
+}
+
+Process relay = null;
+try { relay = StartRelay(); } catch (Exception e) { Console.WriteLine("SKIP relay (" + e.Message + ")"); }
+if (relay != null)
+{
+    var th = new NyxSession(true, "Dono");
+    th.StartHost(25640);
+    var online = new RelayClient("127.0.0.1", relayP, "Wanders", "senha123", tcp => th.AcceptExternal(tcp));
+    online.Open();
+    Check(online.AccountName == "Wanders", "relay: conta criada e host online");
+
+    var thief = new RelayClient("127.0.0.1", relayP, "wanders", "outra", _ => { });
+    bool thiefFailed = false;
+    try { thief.Open(); } catch (InvalidOperationException e) { thiefFailed = e.Message.Contains("senha"); }
+    Check(thiefFailed, "relay: nome já tomado, senha errada é recusada");
+
+    bool unknown = false;
+    try { RelayClient.JoinByName("127.0.0.1", relayP, "NaoExiste"); } catch (InvalidOperationException e) { unknown = e.Message.Contains("não encontrado"); }
+    Check(unknown, "relay: entrar em nome inexistente falha com mensagem");
+
+    var sessions = new List<NyxSession>();
+    int okJoins = 0;
+    for (int i = 0; i < 5; i++)
+    {
+        var cl = new NyxSession(false, "Amigo" + i);
+        cl.StartClientByName("127.0.0.1", relayP, "WANDERS");
+        sessions.Add(cl);
+        var req = Next(th, PacketType.JoinRequest, 8000);
+        if (req.packet.Type != PacketType.JoinRequest || req.packet.Text != "Amigo" + i) continue;
+        var big = new byte[2_000_000];
+        new Random(i).NextBytes(big);
+        th.AcceptPeer(req.peer, "w" + i, "Mundo", big, 1.0);
+        var got = new List<byte>();
+        var sw = Stopwatch.StartNew();
+        bool end = false;
+        while (!end && sw.ElapsedMilliseconds < 20000)
+        {
+            var l = Bag(cl);
+            foreach (var x in l.ToArray()) { if (x.packet.Type == PacketType.WorldChunk && x.packet.Data != null) got.AddRange(x.packet.Data); if (x.packet.Type == PacketType.WorldEnd) end = true; l.Remove(x); }
+            Thread.Sleep(5);
+        }
+        if (end && SHA256.HashData(got.ToArray()).SequenceEqual(SHA256.HashData(big))) okJoins++;
+    }
+    Check(okJoins == 5, "relay: 5 amigos entram pelo nome e recebem o mundo íntegro");
+
+    th.Broadcast(new Packet { Type = PacketType.BlockChange, Cx = 5, Cy = 6, Cz = 7, Value = 3 });
+    bool allBlocks = sessions.All(cs => Next(cs, PacketType.BlockChange, 5000).packet.Type == PacketType.BlockChange);
+    Check(allBlocks, "relay: alteração de bloco chega a todos os 5 pelo relay");
+
+    var sixth = new NyxSession(false, "Sexto");
+    sixth.StartClientByName("127.0.0.1", relayP, "Wanders");
+    var sixthReq = Next(th, PacketType.JoinRequest, 8000);
+    Check(sixthReq.packet.Type == PacketType.JoinRequest && sixthReq.packet.Text == "Sexto", "relay: sexto jogador também entra (limite do jogo é 8)");
+    foreach (var cs in sessions) cs.Dispose();
+    sixth.Dispose();
+
+    bool lost = false;
+    online.Lost += _ => lost = true;
+    relay.Kill(); relay.WaitForExit();
+    Check(Wait(() => lost, 15000), "relay: host percebe a queda do servidor");
+    relay = StartRelay();
+    var again = new RelayClient("127.0.0.1", relayP, "Wanders", "senha123", _ => { });
+    again.Open();
+    Check(again.AccountName == "Wanders", "relay: contas persistem após reiniciar o servidor");
+    var wrong = new RelayClient("127.0.0.1", relayP, "Wanders", "errada", _ => { });
+    bool wrongFailed = false;
+    try { wrong.Open(); } catch (InvalidOperationException) { wrongFailed = true; }
+    Check(wrongFailed, "relay: senha errada continua recusada após reiniciar");
+    again.Dispose(); online.Dispose(); th.Dispose();
+    relay.Kill(); relay.WaitForExit();
+    try { File.Delete(dataFile); } catch { }
+}
+
 Console.WriteLine(fails == 0 ? "TODOS OS TESTES PASSARAM" : "FALHAS: " + fails);
 Environment.Exit(fails == 0 ? 0 : 1);

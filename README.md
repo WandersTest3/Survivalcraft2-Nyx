@@ -24,13 +24,32 @@ Funciona como o "Abrir para LAN" do Minecraft. O código fica em `Survivalcraft.
 
 ### Como jogar
 
-1. **Host:** abra um mundo, toque em **Pausar → Multijogador**. O mundo é aberto na rede e aparece o endereço (ex.: `192.168.0.10:25565`). Toque em **Copiar endereço** e mande para os amigos.
+1. **Host:** abra um mundo, toque em **Pausar → Multijogador**. O mundo é aberto na rede e aparece o endereço do Wi-Fi (ex.: `192.168.0.10:25565`); toque em **Copiar endereço do Wi-Fi**. Para amigos fora do seu Wi-Fi use a conta online (seção abaixo).
 2. **Amigos:** no menu principal, toque em **Entrar em um mundo**, cole o endereço e toque em OK. O mundo do host é baixado e carregado.
 3. Na primeira vez, o amigo cria o personagem. Nas próximas, volta com o mesmo personagem, inventário e posição.
 
-Todos precisam estar na mesma rede Wi-Fi (ou no roteador do celular do host). Para jogar pela internet, o host precisa liberar a porta no roteador.
+O endereço do Wi-Fi só funciona na mesma rede.
 
-No menu **Multijogador** do jogo também há **Enviar mensagem** (chat) e **Fechar para a rede**.
+### Jogar pela internet com ZeroTier (sem servidor próprio)
+
+O ZeroTier cria uma rede virtual entre os celulares, como se todos estivessem no mesmo Wi-Fi. O jogo usa o modo Wi-Fi normalmente por cima dela. O plano gratuito permite 10 aparelhos e 1 rede.
+
+1. **Host:** instale o app ZeroTier One, crie uma conta em my.zerotier.com, crie uma rede (Create A Network) e copie o Network ID de 16 caracteres.
+2. **Todos (host e amigos):** instale o ZeroTier One, toque em **+**, cole o Network ID, entre na rede e aceite o pedido de VPN do Android.
+3. **Host:** em my.zerotier.com, na rede, marque **Auth?** para cada aparelho que aparecer na lista de membros.
+4. **Host:** abra o mundo em Pausar → Multijogador e toque em **Copiar endereço do ZeroTier** (algo como `10.147.17.5:25565`). Os amigos colam em **Entrar em um mundo**.
+
+Se o endereço não aparecer como "ZeroTier", use **Outros endereços** e escolha o que começa com o prefixo da rede ZeroTier.
+
+### Acesso pela internet (contas e servidor próprio, opcional)
+
+A pasta `server/` tem um servidor pequeno (Node.js) que guarda contas e liga host e amigos pela internet, sem IP, sem VPN e fora do mesmo Wi-Fi. Ele precisa estar ligado numa máquina com IP público; o passo a passo para a Oracle Cloud gratuita, só pelo celular, está em `server/README.md`.
+
+- **Host:** Pausar → Multijogador → **Configurar conta online** (endereço do servidor, nome do mundo e senha). O primeiro que usar um nome fica dono dele. Depois toque em **Copiar código online** (`nome@IP:25570`).
+- **Amigos:** **Entrar em um mundo** e colar o código. A partir daí basta digitar o nome do host.
+- O cliente está em `RelayClient.cs`. O servidor só repassa bytes; o mundo roda no celular do host.
+- O tráfego não é criptografado. Quem souber o nome entra no mundo: o jogo não tem senha de entrada.
+- Para ligar: `"UseRelay": true` em `nyx_multiplayer.json`.
 
 ### O que sincroniza
 
@@ -47,11 +66,11 @@ O host mantém carregado o terreno em volta de cada amigo, para que as alteraç�
 - Criaturas, itens no chão, baús, fornalhas e outros blocos com inventário, clima e dano entre jogadores não são sincronizados. Cada aparelho simula suas próprias criaturas.
 - O personagem do amigo fica salvo no aparelho dele (pasta `NyxWorlds`), não no do host.
 - Skin personalizada do amigo aparece como a skin padrão para os outros.
-- Sem senha nem criptografia: use só em redes de confiança.
+- Sem senha de entrada nem criptografia: use só com pessoas de confiança.
 
 ### Configuração
 
-`nyx_multiplayer.json`, na pasta de documentos do jogo, guarda a porta (`Port`, padrão 25565; se estiver ocupada o host usa a próxima livre), o último endereço usado e o nome.
+`nyx_multiplayer.json`, na pasta de documentos do jogo, guarda a porta (`Port`, padrão 25565), o último endereço, o nome e a conta online: `UseRelay` (padrão `false`; use `true` se tiver o servidor da pasta `server/`), `ServerAddress`, `AccountName` e `AccountPassword` (a senha fica em texto no arquivo).
 
 ## Compilar
 
@@ -74,7 +93,7 @@ Sem esses secrets, o build usa uma chave de depuração temporária e o Android 
 
 ## Testes
 
-- `dotnet run --project tests/NetTest.csproj`: conexão, envio do mundo (SHA-256), ordem dos pacotes, retransmissão, recusa por versão, saída de jogadores, fechamento pelo host, leitura de endereços e a troca do personagem do host pelo do amigo no `Project.xml`.
+- `dotnet run --project tests/NetTest.csproj`: servidor `server/relay.js` real em loopback (contas, nome tomado, senha errada, 5 amigos baixando o mundo, blocos, queda e reinício do servidor), conexão, envio do mundo (SHA-256), ordem dos pacotes, retransmissão, recusa por versão, saída de jogadores, fechamento pelo host, leitura de endereços e a troca do personagem do host pelo do amigo no `Project.xml`.
 - Com a variável `NYX_DEBUG=<arquivo>`, o jogo grava um log de rede e um hash do terreno em volta do ponto de spawn a cada 5 s, para comparar host e cliente.
 
 ## Licença
