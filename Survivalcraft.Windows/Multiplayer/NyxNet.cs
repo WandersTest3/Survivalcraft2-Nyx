@@ -40,6 +40,7 @@ namespace Nyx
 
         public static void Debug(string text)
         {
+            NyxLog.Add(text);
             if (string.IsNullOrEmpty(m_debugPath)) return;
             try
             {
@@ -69,6 +70,7 @@ namespace Nyx
             session.StartHost(NyxConfig.Current.Port);
             Session = session;
             ClientWorldDirectory = null;
+            NyxLog.Add("host aberto na porta " + session.Port + " endereços=" + string.Join(",", LocalAddresses()) + " vpn=" + (VpnAddress() ?? "-"));
             StartTunnel();
             return session.Port;
         }
@@ -203,6 +205,11 @@ namespace Nyx
         public static void Stop(string reason = null)
         {
             var session = Session;
+            if (session != null)
+            {
+                var frames = new System.Diagnostics.StackTrace(1, false).ToString().Split('\n');
+                NyxLog.Add("NyxNet.Stop motivo=" + (reason ?? "(nenhum)") + " chamado de: " + string.Join(" <- ", frames.Take(4).Select(f => f.Trim())));
+            }
             Session = null;
             ClientWorldDirectory = null;
             StopTunnel();
@@ -215,6 +222,7 @@ namespace Nyx
             Session = session;
             ClientWorldDirectory = worldDirectory;
             HostWorldName = worldName;
+            NyxLog.Add("cliente anexado ao mundo " + worldDirectory + " (" + worldName + ")");
         }
 
         public static List<string> LocalAddresses()
@@ -567,6 +575,11 @@ namespace Nyx
                 title = T("ConnectedTo", HostWorldName ?? "");
                 items.Add(new Tuple<string, Action>(T("SendMessage"), () => ShowChat(parent)));
             }
+            items.Add(new Tuple<string, Action>(T("CopyLog"), () =>
+            {
+                bool ok = NyxLog.CopyToClipboard();
+                player?.ComponentGui.DisplaySmallMessage(ok ? T("LogCopied") : T("LogFailed"), Color.White, false, false);
+            }));
             DialogsManager.ShowDialog(parent, new ListSelectionDialog(title, items, 60f, o => ((Tuple<string, Action>)o).Item1, o => ((Tuple<string, Action>)o).Item2()));
         }
 

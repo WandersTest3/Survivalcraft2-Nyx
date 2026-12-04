@@ -51,6 +51,8 @@ namespace Nyx
             m_players = project.FindSubsystem<SubsystemPlayers>(true);
             m_gameInfo = project.FindSubsystem<SubsystemGameInfo>(true);
             m_timeOfDay = project.FindSubsystem<SubsystemTimeOfDay>(true);
+            NyxLog.Add("mundo carregado: " + m_gameInfo.DirectoryName + " sessão=" + (NyxNet.Session == null ? "nenhuma" : NyxNet.IsHosting ? "host" : "cliente") + " esperado=" + NyxNet.ClientWorldDirectory);
+            m_lastUpdateTick = Environment.TickCount64;
             if (NyxNet.Session != null && !(NyxNet.IsClient && NyxNet.ClientWorldDirectory == m_gameInfo.DirectoryName))
             {
                 NyxNet.Stop();
@@ -91,9 +93,20 @@ namespace Nyx
             }
         }
 
+        long m_lastUpdateTick;
+        long m_lastLoggedStall;
+
         public override void SubsystemUpdate(float dt)
         {
             if (m_project == null) return;
+            long now = Environment.TickCount64;
+            long gap = now - m_lastUpdateTick;
+            m_lastUpdateTick = now;
+            if (gap > 700 && NyxNet.Session != null && now - m_lastLoggedStall > 200)
+            {
+                m_lastLoggedStall = now;
+                NyxLog.Add("jogo travou por " + gap + " ms (entre dois updates)");
+            }
             var session = NyxNet.Session;
             if (session != m_session)
             {
@@ -108,12 +121,12 @@ namespace Nyx
             while (budget-- > 0 && session.Backlog.Count > 0)
             {
                 var item = session.Backlog.Dequeue();
-                Handle(item.peer, item.packet);
+                SafeHandle(item.peer, item.packet);
                 if (NyxNet.Session != session) return;
             }
             while (budget-- > 0 && session.Inbox.TryDequeue(out var queued))
             {
-                Handle(queued.peer, queued.packet);
+                SafeHandle(queued.peer, queued.packet);
                 if (NyxNet.Session != session) return;
             }
 
@@ -226,8 +239,25 @@ namespace Nyx
             Notify(name + ": " + text);
         }
 
+        void SafeHandle(NyxPeer peer, Packet packet)
+        {
+            try
+            {
+                Handle(peer, packet);
+            }
+            catch (Exception e)
+            {
+                NyxLog.Add("erro ao tratar pacote " + packet.Type + " de " + (peer?.Label ?? "-") + ": " + e);
+                throw;
+            }
+        }
+
         void Handle(NyxPeer peer, Packet packet)
         {
+            if (packet.Type != PacketType.PlayerState && packet.Type != PacketType.TimeSync && packet.Type != PacketType.BlockChange)
+            {
+                NyxLog.Add("recebido " + packet.Type + " de " + (peer?.Label ?? "-") + " id=" + packet.Id + (packet.Text != null ? " texto=" + packet.Text : ""));
+            }
             if (NyxNet.DebugEnabled && (packet.Type != PacketType.PlayerState || !m_remote.ContainsKey(m_session.IsHost && peer != null ? peer.Id : packet.Id) || !m_remote[m_session.IsHost && peer != null ? peer.Id : packet.Id].HasState))
             {
                 NyxNet.Debug("recv " + packet.Type + " peer=" + (peer?.Id.ToString() ?? "-") + " id=" + packet.Id + " pos=" + packet.X + "," + packet.Y + "," + packet.Z + " flags=" + packet.Flags + " text=" + packet.Text);
@@ -357,9 +387,11 @@ namespace Nyx
         {
             if (m_lostShown) return;
             m_lostShown = true;
+            NyxLog.Add("conexão perdida: " + reason);
             NyxNet.Stop();
             DetachSession();
-            DialogsManager.ShowDialog(null, new MessageDialog(NyxNet.T("Disconnected"), NyxNet.T("ConnectionLost", reason ?? ""), LanguageControl.Ok, null, _ =>
+            bool copied = NyxLog.CopyToClipboard();
+            DialogsManager.ShowDialog(null, new MessageDialog(NyxNet.T("Disconnected"), NyxNet.T("ConnectionLost", reason ?? "") + (copied ? "\n" + NyxNet.T("LogCopied") : ""), LanguageControl.Ok, null, _ =>
             {
                 if (GameManager.Project == null) return;
                 GameManager.SaveProject(true, true);

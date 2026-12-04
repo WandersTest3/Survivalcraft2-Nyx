@@ -22,6 +22,7 @@ namespace Nyx
             m_address = joinName ?? (host + ":" + port.ToString(CultureInfo.InvariantCulture));
             ShowProgressMessage = false;
             string name = string.IsNullOrWhiteSpace(NyxConfig.Current.Name) ? "Jogador" : NyxConfig.Current.Name;
+            NyxLog.Add("entrando em " + m_address);
             m_session = new NyxSession(false, name);
             if (joinName == null) m_session.StartClient(host, port);
             else m_session.StartClientByName(host, port, joinName);
@@ -111,10 +112,12 @@ namespace Nyx
         void Fail(string reason)
         {
             m_state = State.Finished;
+            NyxLog.Add("entrada falhou em " + m_address + ": " + reason);
             m_session.Dispose();
             var parent = ParentWidget;
             DialogsManager.HideDialog(this);
-            DialogsManager.ShowDialog(parent, new MessageDialog(NyxNet.T("JoinFailed"), NyxNet.T("JoinFailedReason", m_address, reason ?? ""), LanguageControl.Ok, null, null));
+            bool copied = NyxLog.CopyToClipboard();
+            DialogsManager.ShowDialog(parent, new MessageDialog(NyxNet.T("JoinFailed"), NyxNet.T("JoinFailedReason", m_address, (reason ?? "") + (copied ? "\n" + NyxNet.T("LogCopied") : "")), LanguageControl.Ok, null, null));
         }
     }
 }

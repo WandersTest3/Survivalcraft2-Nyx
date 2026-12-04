@@ -17,6 +17,10 @@ namespace Nyx
         public bool Accepted;
         internal readonly BlockingCollection<byte[]> Outgoing = new BlockingCollection<byte[]>();
         internal long QueuedBytes;
+        public long LastRecvTick = Environment.TickCount64;
+        public long RecvPackets, RecvBytes, SentPackets, SentBytes;
+        public string EndReason;
+        public string Label => "#" + Id + "(" + Name + ")";
     }
 
     public class NyxSession : IDisposable
@@ -120,15 +124,26 @@ namespace Nyx
                             targets = new List<NyxPeer>(m_peers.Values);
                             targets.AddRange(m_pending);
                         }
-                        foreach (var peer in targets) Enqueue(peer, ping);
+                        foreach (var peer in targets)
+                        {
+                            Enqueue(peer, ping);
+                            LogPeerStats(peer);
+                        }
                     }
                     else if (m_server != null)
                     {
                         Enqueue(m_server, ping);
+                        LogPeerStats(m_server);
                     }
                 }
             }) { IsBackground = true, Name = "Nyx-Ping" };
             m_pingThread.Start();
+        }
+
+        void LogPeerStats(NyxPeer peer)
+        {
+            long idle = Environment.TickCount64 - peer.LastRecvTick;
+            NyxLog.Add("rede " + (IsHost ? "host" : "cliente") + " " + peer.Label + " vivo=" + peer.Alive + " recebido=" + peer.RecvPackets + "pct/" + peer.RecvBytes / 1024 + "KB enviado=" + peer.SentPackets + "pct/" + peer.SentBytes / 1024 + "KB fila=" + peer.Outgoing.Count + "/" + peer.QueuedBytes / 1024 + "KB sem receber há " + idle + "ms inbox=" + Inbox.Count);
         }
 
         void ConnectLoop(string address, int port)
@@ -152,6 +167,7 @@ namespace Nyx
                     }
                     if (task.Exception != null) throw task.Exception.GetBaseException();
                 }
+                NyxLog.Add("cliente conectado em " + address + ":" + port + " (por nome: " + (m_relayJoinName ?? "não") + ")");
                 tcp.ReceiveTimeout = ReadTimeoutMs;
                 peer = new NyxPeer { Id = 0, Name = "host", Tcp = tcp, Stream = tcp.GetStream(), Accepted = true };
                 m_server = peer;
@@ -162,14 +178,36 @@ namespace Nyx
             }
             catch (Exception e)
             {
-                if (DisconnectReason == null) DisconnectReason = e.GetBaseException().Message;
+                NyxLog.Add("cliente: falha na conexão com " + address + ":" + port, e);
+                if (DisconnectReason == null) DisconnectReason = Describe(e);
             }
             if (peer != null) peer.Alive = false;
             Connected = false;
+            NyxLog.Add("cliente: conexão terminou. motivo=" + (DisconnectReason ?? peer?.EndReason ?? "?") + " descartada=" + m_disposed);
+            if (DisconnectReason == null && peer?.EndReason != null) DisconnectReason = peer.EndReason;
             if (!m_disposed)
             {
                 Inbox.Enqueue((null, new Packet { Type = PacketType.Disconnect, Id = -1, Text = DisconnectReason ?? "conexão encerrada" }));
             }
+        }
+
+        static string Describe(Exception e)
+        {
+            var b = e.GetBaseException();
+            if (b is SocketException se)
+            {
+                switch (se.SocketErrorCode)
+                {
+                    case SocketError.TimedOut: return "tempo esgotado (sem resposta)";
+                    case SocketError.ConnectionReset: return "conexão resetada pelo outro lado";
+                    case SocketError.ConnectionRefused: return "conexão recusada";
+                    case SocketError.HostUnreachable: return "host inalcançável";
+                    case SocketError.NetworkUnreachable: return "rede inalcançável";
+                }
+                return "erro de rede " + se.SocketErrorCode;
+            }
+            if (b is TimeoutException) return "tempo esgotado: " + b.Message;
+            return b.Message;
         }
 
         void AcceptLoop()
@@ -179,11 +217,13 @@ namespace Nyx
                 try
                 {
                     var tcp = m_listener.AcceptTcpClient();
+                    NyxLog.Add("host: conexão recebida de " + tcp.Client.RemoteEndPoint);
                     AcceptExternal(tcp);
                 }
-                catch
+                catch (Exception e)
                 {
                     if (m_disposed) return;
+                    NyxLog.Add("host: falha ao aceitar", e);
                 }
             }
         }
@@ -201,8 +241,9 @@ namespace Nyx
                 var peer = new NyxPeer { Tcp = tcp, Stream = tcp.GetStream(), Id = -1 };
                 new Thread(() => HandshakeAndRead(peer)) { IsBackground = true, Name = "Nyx-Peer" }.Start();
             }
-            catch
+            catch (Exception e)
             {
+                NyxLog.Add("host: falha ao iniciar peer", e);
                 try { tcp.Close(); } catch { }
             }
         }
@@ -215,6 +256,7 @@ namespace Nyx
                 peer.Tcp.ReceiveTimeout = 8000;
                 if (!PacketIO.TryRead(peer.Stream, out var hello) || hello.Type != PacketType.Hello)
                 {
+                    NyxLog.Add("host: handshake inválido de " + peer.Tcp.Client.RemoteEndPoint + ": " + (PacketIO.LastEnd ?? "primeiro pacote não era Hello"));
                     return;
                 }
                 peer.Tcp.ReceiveTimeout = ReadTimeoutMs;
@@ -234,14 +276,17 @@ namespace Nyx
                     m_pending.Add(peer);
                 }
                 peer.Name = string.IsNullOrWhiteSpace(hello.Text) ? "Jogador" + peer.Id : hello.Text.Trim();
+                NyxLog.Add("host: pedido de entrada " + peer.Label + " de " + peer.Tcp.Client.RemoteEndPoint);
                 Inbox.Enqueue((peer, new Packet { Type = PacketType.JoinRequest, Id = peer.Id, Text = peer.Name }));
                 ReadLoop(peer);
             }
-            catch
+            catch (Exception e)
             {
+                NyxLog.Add("host: erro no peer " + peer.Label, e);
             }
             finally
             {
+                NyxLog.Add("host: peer " + peer.Label + " saiu. motivo=" + (peer.EndReason ?? "?") + " recebido=" + peer.RecvPackets + " enviado=" + peer.SentPackets);
                 RemovePeer(peer);
             }
         }
@@ -264,6 +309,7 @@ namespace Nyx
                 m_peers[peer.Id] = peer;
                 peer.Accepted = true;
             }
+            NyxLog.Add("host: enviando mundo para " + peer.Label + " (" + world.Length / 1024 + " KB)");
             Send(peer, new Packet { Type = PacketType.Welcome, Id = peer.Id, Text = worldId, Text2 = worldName, Total = world.Length, Day = day });
             for (int offset = 0; offset < world.Length; offset += PacketIO.ChunkSize)
             {
@@ -293,6 +339,9 @@ namespace Nyx
             {
                 while (!m_disposed && peer.Alive && PacketIO.TryRead(peer.Stream, out var packet))
                 {
+                    peer.LastRecvTick = Environment.TickCount64;
+                    peer.RecvPackets++;
+                    peer.RecvBytes += PacketIO.LastLength;
                     if (packet.Type == PacketType.Ping) continue;
                     if (!IsHost && packet.Type == PacketType.Disconnect)
                     {
@@ -303,10 +352,17 @@ namespace Nyx
                     if (IsHost && !peer.Accepted) continue;
                     Inbox.Enqueue((peer, packet));
                 }
+                if (peer.EndReason == null)
+                {
+                    peer.EndReason = m_disposed ? "sessão encerrada localmente" : !peer.Alive ? "conexão marcada como inativa" : PacketIO.LastEnd ?? "fim da leitura";
+                }
             }
-            catch
+            catch (Exception e)
             {
+                peer.EndReason = Describe(e);
+                NyxLog.Add("leitura " + peer.Label + " falhou", e);
             }
+            NyxLog.Add("leitura " + peer.Label + " terminou: " + peer.EndReason);
             peer.Alive = false;
         }
 
@@ -319,12 +375,16 @@ namespace Nyx
                     foreach (var bytes in peer.Outgoing.GetConsumingEnumerable())
                     {
                         peer.Stream.Write(bytes, 0, bytes.Length);
+                        peer.SentPackets++;
+                        peer.SentBytes += bytes.Length;
                         Interlocked.Add(ref peer.QueuedBytes, -bytes.Length);
                     }
                     peer.Stream.Flush();
                 }
-                catch
+                catch (Exception e)
                 {
+                    if (peer.EndReason == null) peer.EndReason = "falha ao enviar: " + Describe(e);
+                    NyxLog.Add("escrita " + peer.Label + " falhou", e);
                 }
                 Kill(peer);
             }) { IsBackground = true, Name = "Nyx-Writer" }.Start();
@@ -358,6 +418,8 @@ namespace Nyx
             if (peer == null || !peer.Alive) return;
             if (Interlocked.Add(ref peer.QueuedBytes, bytes.Length) > MaxQueuedBytes)
             {
+                peer.EndReason = "fila de envio estourou o limite";
+                NyxLog.Add("fila de envio de " + peer.Label + " estourou");
                 Kill(peer);
                 return;
             }
@@ -415,6 +477,7 @@ namespace Nyx
         public void Dispose(string reason)
         {
             if (m_disposed) return;
+            NyxLog.Add((IsHost ? "host" : "cliente") + ": sessão encerrada localmente. motivo=" + (reason ?? "(nenhum)"));
             var targets = Peers;
             if (IsHost && reason != null)
             {
